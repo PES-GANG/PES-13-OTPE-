@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from . import __version__, editbin as E, fl, flkits, steal
+from . import __version__, editbin as E, fl, flkits, kit13, steal
 
 APP = "PES 13: OTPE"
 
@@ -94,10 +94,7 @@ class Main(QMainWindow):
 
         tabs = QTabWidget()
         tabs.addTab(self.squads_tab(), "Squads")
-        tabs.addTab(self.roadmap("Kits — next: Kitserver 13 kit maker (kit.png 1024×512 8-bit, font.png, "
-                                 "numbers.png, config.txt), the PES 6 OTPE kit studio ported to PES 2013, and "
-                                 "Football Life kits converted to PES 2013.\n\nNeeded first: the PES 2013 kit "
-                                 "UV map, calibrated on a real kit.png of the game."), "Kits")
+        tabs.addTab(self.kits_tab(), "Kits")
         tabs.addTab(self.roadmap("Faces — later (PES 2013 face/hair .bin for kitserver fserv)."), "Faces")
 
         self.status = QLabel("Open your EDIT.bin and choose Football Life's game folder.")
@@ -120,6 +117,29 @@ class Main(QMainWindow):
             self.load_fl(src, self.settings.get("fl_tables", False))
         elif flkits.default_game("fl2027"):
             self.load_fl(flkits.default_game("fl2027"), False)
+
+    def kits_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.addWidget(self.roadmap(
+            "Kitserver 13 kits: kit.png 1024×512 8-bit + font.png + numbers.png + config.txt (GDB\\uni), or the "
+            "game's own kits in dt0c.img.\n\nStep 1 — UV calibration: save the UV test kit, import it over a team's "
+            "home kit (PES-13-EDITOR: Teams > Kits... > Game kits > Import PNG), play a match and take screenshots "
+            "of the front, back, sleeves, shorts and socks. Every square has a label (column letter + row number) "
+            "that tells where that texture spot lands on the 3D kit.\n\nNext: kit maker (PES 6 OTPE studio) and "
+            "Football Life kits converted to PES 2013."))
+        b = QPushButton("Save UV test kit (kit.png)...")
+        b.clicked.connect(self.save_uv_kit)
+        v.addWidget(b, 0, Qt.AlignLeft)
+        v.addStretch(1)
+        return w
+
+    def save_uv_kit(self):
+        f, _ = QFileDialog.getSaveFileName(self, "UV test kit", os.path.join(os.path.expanduser("~"),
+                                           "OTPE13_UV_test_kit.png"), "PNG (*.png)")
+        if f:
+            kit13.uv_test_kit().save(f)
+            self.status.setText("Saved %s (1024×512, 8-bit like the game's kits)." % f)
 
     @staticmethod
     def roadmap(text):

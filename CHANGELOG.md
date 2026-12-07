@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.2
+- Kits tab: PES 2013 kit texture layout (`kit13.REGIONS`, measured on the game's Barcelona 2012-13 home kit) and a
+  **UV test kit** (labelled checker per region) to calibrate the 3D mapping in the game.
+
 ## 0.0.1
 - First version: PES 6 Stealer + PES 6: OTPE merged for PES 2013 PC.
 - Squads tab: Football Life squads into the PES 2013 EDIT.bin (formation-aware XI, kept players keep face/hair/boots,

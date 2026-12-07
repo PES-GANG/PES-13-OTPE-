@@ -166,4 +166,7 @@ if __name__ == "__main__":
     check(len(eb.squad_teams()) == 3, "3 teams with squads")
     steal_test(eb)
     save_test(eb)
+    from pes13otpe import kit13
+    k = kit13.uv_test_kit()
+    check(k.mode == "P" and k.size == (1024, 512), "UV test kit is 1024x512 8-bit")
     print("ALL OK")

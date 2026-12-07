@@ -34,6 +34,10 @@ What it does:
 - PES 2013's nationality list is not documented, so it is **learned from the EDIT.bin** (national team squads and
   players with the same name in both games).
 
+### Kits tab (0.0.2)
+- **Save UV test kit**: a 1024×512 8-bit kit.png with every region of the PES 2013 kit texture in its own colour and
+  labelled squares, to see in the game where each part of the texture lands (calibration of the kit maker).
+
 ### Roadmap
 - **Kits**: Kitserver 13 kit maker (`kit.png` 1024×512 8-bit, `font.png`, `numbers.png`, `config.txt`) with
   the PES 6 OTPE studio (3D preview, Photoshop template, Blender), and FL kits converted to PES 2013. First
