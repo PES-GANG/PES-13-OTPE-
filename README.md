@@ -9,11 +9,6 @@ author, made compatible with PES 2013:
 - **[PES 6: OTPE](https://github.com/javierchileno33/PES-6-EDITOR-OFF-THE-FIELD-EDITOR)**: kit studio and
   other off-the-pitch assets.
 
-PES 2013 formats come from **[pes-2013-conocimietnos](https://github.com/javierchileno33/pes-2013-conocimietnos)**.
-
-> *Resumen en español:* PES 13: OTPE junta el PES 6 Stealer y el PES 6: OTPE para PES 2013. En la 0.0.1, la pestaña
-> *Squads* copia planteles de Football Life (base PES 2021) al `EDIT.bin` de PES 2013. Los kits y las caras vienen después.
-
 ## Features (0.0.1)
 ### Squads tab — Football Life → EDIT.bin
 1. **Open...** your `EDIT.bin` (`Documents\KONAMI\Pro Evolution Soccer 2013\save`, or the patch's folder, e.g. `PesJP`).
