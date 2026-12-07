@@ -16,7 +16,8 @@ REGIONS = {
     "armband": ((0, 0, 85, 100), (255, 140, 0), "captain armband (confirmed twice in the game: drawn from this box on "
                                                 "the left arm; the game's Barcelona has the senyera here). Inside the torso's unused "
                                                 "armhole corner"),
-    "armband2": ((300, 0, 385, 100), (255, 200, 0), "? second armband box (long sleeves?)"),
+    "armband2": ((300, 0, 385, 100), (255, 200, 0), "part of the captain armband too (seen on its back side, short "
+                                                  "and long sleeves): paint the armband in both boxes"),
     "trim":   ((605, 0, 629, 286), (230, 150, 30), "? narrow strip next to the torso (collar band?)"),
     "sleeves": ((629, 0, 1024, 373), (40, 90, 200), "x = along the arm, y = around it (confirmed). y 0-184 RIGHT sleeve, "
                                                      "y 184-372 LEFT sleeve. Shoulder at x~1024, wrist at x=629 (long "
