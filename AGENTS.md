@@ -13,9 +13,12 @@ PES 13: OTPE = PES 6 Stealer + PES 6: OTPE, for PES 2013 PC. Python 3, PySide6, 
 | `pes13otpe/libertadores.py` | Copa Libertadores databases (`dt04.img` or Data Pack 6.0 `dt0f.img`) with EditBin's methods; saved after stealing. |
 | `pes13otpe/teamio.py` | Export a Football Life team directly in PES 2013 Editor AIo's `.pes13team` zip format (`names.bin`, `squad.bin`, `players/<i>.bin`, `tactics.bin`, `emblem.bin`, `uni/`). |
 | `pes13otpe/kit13.py` | PES 2013 kit texture: regions of the 1024×512 kit.png, UV test kit, 8-bit conversion. |
+| `pes13otpe/kitmaker.py` | Kit maker logic: `numbers.png` / `font.png` layouts (measured on the GDB's Arsenal kit), `config.txt`, install in GDB\\uni, back preview. |
+| `pes13otpe/kits_tab.py` | Kits tab (Qt). |
+| `pes13otpe/blender_studio.py`, `blender_addon.py` | Blender launcher and the script run inside Blender (3D kit on the `kit13` layout; sleeve and sock orientation are assumed). |
 | `pes13otpe/gdb13.py` | Kitserver 13 `GDB/faces/map.txt` (comment lines by player id). |
 | `pes13otpe/fl.py`, `fledit.py`, `cpk.py`, `ftex.py`, `flkits.py` | Football Life readers, copied from PES 6 Stealer (`flkits.py` = its `kits.py` without the PES 6 parts). Keep them in sync with the Stealer. |
-| `pes13otpe/gui.py` | Window: Squads tab (working), Kits and Faces tabs (roadmap). |
+| `pes13otpe/gui.py` | Window: Squads tab, Kits tab, Faces tab (roadmap). |
 | `tools/selftest.py` | Tests without game files (crypt vs reference, synthetic EDIT.bin, full steal, save/load). |
 
 ## Rules
@@ -35,5 +38,6 @@ PES 13: OTPE = PES 6 Stealer + PES 6: OTPE, for PES 2013 PC. Python 3, PySide6, 
 0. Check in the game: a squad stolen into a Libertadores team (0.0.12, tested only on copies of the files).
 1. Check in the game: card mapping (doc 06 names are not confirmed), DEF/ATK awareness 1-3 thresholds, empty
    squad slot number (written as 0), national teams = ids 1..99 (`editbin.NATIONAL_MAX_ID`).
-2. Kits: check stolen kits in the game (PES 2021 side of `assets.T` comes from PES 6 Stealer and was not checked there either); kit maker; numbers/font from FL's _back/_name textures.
+2. Kits: check stolen kits in the game (PES 2021 side of `assets.T` comes from PES 6 Stealer and was not checked there either); check the kit maker's numbers/letters and the Blender model in the game; numbers/font from FL's _back/_name textures.
+2b. Upload doc "kit maker layouts" (docs/kit-maker.md) to pes-2013-conocimietnos.
 3. Faces; FL option file players; whole league; `.pes13team` export.

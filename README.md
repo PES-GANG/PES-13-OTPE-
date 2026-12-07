@@ -9,7 +9,7 @@ author, made compatible with PES 2013:
 - **[PES 6: OTPE](https://github.com/javierchileno33/PES-6-EDITOR-OFF-THE-FIELD-EDITOR)**: kit studio and
   other off-the-pitch assets.
 
-## Features (0.0.13)
+## Features (0.0.14)
 ### Stealer tab — Football Life → EDIT.bin (squad, emblem, kits)
 1. **Open...** your `EDIT.bin` (`Documents\KONAMI\Pro Evolution Soccer 2013\save`, or the patch's folder, e.g. `PesJP`).
 2. **Steal from**: *SP Football Life 2027* (its folder is found by itself), another game folder, or FL Mod Studio's
@@ -41,14 +41,17 @@ What it does:
 - A team renamed in the Libertadores also changes its name copies in the EDIT.bin (that is what the game shows).
   *Restore game files...* restores the `.img` files, not the EDIT.bin (use its `.bak-<date>` copy).
 
-### Kits tab (0.0.2)
-- **Save UV test kit**: a 1024×512 8-bit kit.png with every region of the PES 2013 kit texture in its own colour and
-  labelled squares, to see in the game where each part of the texture lands (calibration of the kit maker).
+### Kits tab — kit maker for kitserver 13
+1. Choose the PES 2013 folder, the team (or its id) and the kit (home, away, goalkeepers).
+2. *Load from the game's GDB*, *New plain kit* or *Import PNG*; **Open in Blender** (Blender 4/5) to paint it on a
+   3D player and press *Save to OTPE*.
+3. Choose the font and colours of the name and numbers, their sizes and positions.
+4. **Install in kitserver** and restart the game.
+
+The 3D model and the back preview are approximations of the game's; *Save UV test kit* is still there to check where
+each texture spot lands.
 
 ### Roadmap
-- **Kits**: Kitserver 13 kit maker (`kit.png` 1024×512 8-bit, `font.png`, `numbers.png`, `config.txt`) with
-  the PES 6 OTPE studio (3D preview, Photoshop template, Blender), and FL kits converted to PES 2013. First
-  step: calibrate the PES 2013 kit UV map on a real `kit.png`.
 - **Faces**: PES 2013 face/hair `.bin` for kitserver `fserv`.
 - FL's option file (`EDIT00000000`, edited players), whole league at once, `.pes13team` export for PES-13-EDITOR.
 

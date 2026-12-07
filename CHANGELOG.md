@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.14
+- **Kits tab: kit maker for kitserver 13.** Load a team's kit from the GDB or start a plain one, import/export the
+  1024×512 PNG, and **Open in Blender**: a 3D player on the PES 2013 kit layout in Texture Paint; *Save to OTPE* sends
+  the texture back.
+- **Name and number maker**: any TrueType/OpenType font, fill and outline colours for the name and the back, front and
+  shorts numbers (`font.png` 256×64, `numbers.png` 512×256, 8-bit); name curve, sizes and positions in `config.txt`.
+- **Install in kitserver**: writes to the folder `map.txt` already gives the team (or `GDB\uni\OTPE\<team>_<id>`);
+  replaced files are kept as `.bak-<date>`.
+
 ## 0.0.13
 - **STEAL SQUAD saves by itself**: the EDIT.bin (first save keeps `EDIT.bin.bak-<date>`) and the Libertadores team are
   written right after stealing. *Save* stays to retry when saving fails (for example with the game open).

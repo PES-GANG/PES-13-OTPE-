@@ -387,6 +387,33 @@ def extract_team_test(eb):
         flkits.emblem, flkits.team_kits, flkits.texture = orig_emblem, orig_kits, orig_tex
 
 
+def kitmaker_test():
+    from pes13otpe import kitmaker as K
+    white, black = (255, 255, 255), (0, 0, 0)
+    n = K.render_numbers("", {p: (white, black) for p in ("back", "front", "shorts")})
+    f = K.render_font("", white, black)
+    check(n.mode == "P" and n.size == (512, 256) and f.mode == "P" and f.size == (256, 64), "numbers/font formats")
+    a = n.convert("RGBA").getchannel("A")
+    check(all(a.crop((x * 64, y * 128, x * 64 + 64, y * 128 + 128)).getbbox() for x in range(5) for y in range(2)),
+          "ten back digits")
+    check(a.crop((480, 0, 512, 256)).getbbox() is None, "nothing right of the digits")
+    a = f.convert("RGBA").getchannel("A")
+    check(all(a.crop((x0, row, x1, row + 32)).getbbox() for x0, x1, row in K.LETTERS.values()), "all letters")
+    with tempfile.TemporaryDirectory() as uni:
+        with open(os.path.join(uni, "map.txt"), "wb") as fh:
+            fh.write(b'101, "EPL\\Arsenal"\r\n')
+        kit = K.plain_kit(white, black, white, black)
+        d = K.install(uni, 101, "Arsenal", "pa", kit, {"number.size": "20"}, n, f)
+        check(d == os.path.join(uni, "EPL", "Arsenal", "pa"), "a mapped team keeps its folder")
+        d = K.install(uni, 269, "Audax", "pa", kit, {"number.size": "20"}, stamp="1")
+        K.install(uni, 269, "Audax", "pa", kit, {"number.size": "25"}, stamp="2")
+        check(K.mapped_folder(uni, 269) == "OTPE\\Audax_269", "new team mapped")
+        got = K.load_kit(uni, 269, "Audax", "pa")
+        check(K.parse_config(got["config"])["number.size"] == "25" and got["numbers"] is None, "config updated")
+        check(os.path.isfile(os.path.join(d, "kit.png.bak-2")), "backup of the replaced kit")
+        K.back_preview(got["kit"], n, f, {"name.shape": "type4"}, "ABUFOM", "10")
+
+
 if __name__ == "__main__":
     crypt_tests()
     eb = build_edit()
@@ -402,4 +429,5 @@ if __name__ == "__main__":
     from pes13otpe import kit13
     k = kit13.uv_test_kit()
     check(k.mode == "P" and k.size == (1024, 512), "UV test kit is 1024x512 8-bit")
+    kitmaker_test()
     print("ALL OK")

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QTabWidget, QVBoxLayout, QWidget)
 
 from . import __version__, afs, assets, gamefiles, editbin as E, fl, flkits, kit13, libertadores, steal, teamio
+from .kits_tab import KitsTab
 
 APP = "PES 13: OTPE"
 
@@ -85,13 +86,14 @@ class Main(QMainWindow):
         top.addWidget(self.gdb_field, 1, 1)
         top.addWidget(b_gdb, 1, 2)
 
+        self.status = QLabel("Open your EDIT.bin; in the Stealer tab choose SP Football Life 2027.")
+        self.status.setWordWrap(True)
+
         tabs = QTabWidget()
         tabs.addTab(self.squads_tab(), "Stealer")
         tabs.addTab(self.kits_tab(), "Kits")
         tabs.addTab(self.roadmap("Faces — later (PES 2013 face/hair .bin for kitserver fserv)."), "Faces")
 
-        self.status = QLabel("Open your EDIT.bin; in the Stealer tab choose SP Football Life 2027.")
-        self.status.setWordWrap(True)
         w = QWidget()
         v = QVBoxLayout(w)
         v.addLayout(top)
@@ -111,20 +113,9 @@ class Main(QMainWindow):
             self.load_fl(src, self.settings.get("fl_tables", False))
 
     def kits_tab(self):
-        w = QWidget()
-        v = QVBoxLayout(w)
-        v.addWidget(self.roadmap(
-            "Kitserver 13 kits: kit.png 1024×512 8-bit + font.png + numbers.png + config.txt (GDB\\uni), or the "
-            "game's own kits in dt0c.img.\n\nStep 1 — UV calibration: save the UV test kit, import it over a team's "
-            "home kit (PES-13-EDITOR: Teams > Kits... > Game kits > Import PNG), play a match and take screenshots "
-            "of the front, back, sleeves, shorts and socks. Every square has a label (column letter + row number) "
-            "that tells where that texture spot lands on the 3D kit.\n\nNext: kit maker (PES 6 OTPE studio) and "
-            "Football Life kits converted to PES 2013."))
-        b = QPushButton("Save UV test kit (kit.png)...")
-        b.clicked.connect(self.save_uv_kit)
-        v.addWidget(b, 0, Qt.AlignLeft)
-        v.addStretch(1)
-        return w
+        work = os.path.join(os.path.dirname(settings_file()), "kit-work")
+        self.kit_maker = KitsTab(self, work, save_settings)
+        return self.kit_maker
 
     def save_uv_kit(self):
         f, _ = QFileDialog.getSaveFileName(self, "UV test kit", os.path.join(os.path.expanduser("~"),
