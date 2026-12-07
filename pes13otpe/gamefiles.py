@@ -5,9 +5,11 @@
   u16 at 2 of its kits record in the EDIT.bin; when it is 256 or more, the base of its record in dt04.img #35
   (doc 15). Teams without a base (FFFF) have no kit of their own in the game: they need kitserver.
 
-A changed entry is written in its own place when it fits (AFS entries are aligned to 2048), otherwise at the end of
-the .img; only the entry's line of the AFS table changes. The first time an entry is changed, its original table line
-and bytes are kept in <game>/OTPE-backups/<img>/<entry>.bin (restore() puts them back).
+A changed entry is written in its own place when it fits (AFS entries are aligned to 2048), keeping the slot's
+2048-byte sector count in the AFS table because PES 2013's CRI ADXF reader computes every entry's offset by summing
+ceil(size / 2048) from entry 0 instead of reading the per-entry offsets. When a new entry is larger than its slot,
+the .img is rebuilt sequentially so subsequent entries stay aligned. The first time an entry is changed, its original
+table line and bytes are kept in <game>/OTPE-backups/<img>/<entry>.bin (restore() puts them back).
 """
 
 import os
@@ -45,48 +47,112 @@ def _backup_path(game, img, n):
     return os.path.join(game, "OTPE-backups", img, "%d.bin" % n)
 
 
-def replace_entry(game, img, n, data):
-    path = os.path.join(game, "img", img)
+def _pad2048(n):
+    return (n + 2047) & ~2047
+
+
+def _copy_range(src, dst, off, n, buf=1 << 20):
+    src.seek(off)
+    while n > 0:
+        chunk = src.read(min(buf, n))
+        if not chunk:
+            break
+        dst.write(chunk)
+        n -= len(chunk)
+
+
+def _write_entry(path, n, data, exact_size=False):
+    """Write data into AFS entry n while keeping CRI ADXF's sequential 2048-byte sector layout intact.
+
+    Returns True when the .img was rebuilt sequentially, False when updated in place.
+    """
     with open(path, "r+b") as f:
         cnt, toc = _toc(f)
+        fn_off, fn_size = struct.unpack("<II", f.read(8))
         off, size = toc[n]
-        bak = _backup_path(game, img, n)
-        if not os.path.isfile(bak):
-            f.seek(off)
-            old = f.read(size)
-            os.makedirs(os.path.dirname(bak), exist_ok=True)
-            with open(bak, "wb") as g:
-                g.write(struct.pack("<II", off, size) + old)
         f.seek(0, 2)
         end = f.tell()
-        room = min([o for o, s in toc if o > off] + [end]) - off
-        if len(data) <= room:
-            new_off = off
-        else:
-            new_off = (end + 2047) & ~2047
-        f.seek(new_off)
-        f.write(data)
-        pad = (-(new_off + len(data))) % 2048
-        if new_off >= end and pad:
-            f.write(b"\0" * pad)
-        f.seek(8 + 8 * n)
-        f.write(struct.pack("<II", new_off, len(data)))
-    return "%s #%d%s" % (img, n, "" if new_off == off else " (moved to the end of the file)")
+        next_offs = [o for o, s in toc if o > off]
+        if fn_size > 0 and fn_off > off:
+            next_offs.append(fn_off)
+        room = min(next_offs + [end]) - off
+        new_room = _pad2048(len(data))
+        if not exact_size and len(data) <= room:
+            toc_size = max(len(data), size) if size <= room else len(data)
+            if _pad2048(toc_size) != room:
+                toc_size = room
+            f.seek(off)
+            f.write(data + b"\0" * (room - len(data)))
+            f.seek(8 + 8 * n)
+            f.write(struct.pack("<II", off, toc_size))
+            return False
+        if exact_size and len(data) <= room and new_room == room:
+            f.seek(off)
+            f.write(data + b"\0" * (room - len(data)))
+            f.seek(8 + 8 * n)
+            f.write(struct.pack("<II", off, len(data)))
+            return False
+
+    delta = new_room - room
+    tmp = path + ".otpe-tmp"
+    try:
+        with open(path, "rb") as src, open(tmp, "wb") as dst:
+            cnt, toc = _toc(src)
+            fn_off, fn_size = struct.unpack("<II", src.read(8))
+            src.seek(0, 2)
+            end = src.tell()
+            first_off = min([o for o, s in toc if o > 0] + [end])
+            dst.write(b"AFS\0" + struct.pack("<I", cnt))
+            for i, (o, s) in enumerate(toc):
+                if i == n:
+                    dst.write(struct.pack("<II", off, len(data)))
+                elif o > off:
+                    dst.write(struct.pack("<II", o + delta, s))
+                else:
+                    dst.write(struct.pack("<II", o, s))
+            new_fn_off = fn_off + delta if fn_off > off else fn_off
+            dst.write(struct.pack("<II", new_fn_off, fn_size))
+            hdr_end = 8 + 8 * cnt + 8
+            if first_off > hdr_end:
+                _copy_range(src, dst, hdr_end, first_off - hdr_end)
+            if off > first_off:
+                _copy_range(src, dst, first_off, off - first_off)
+            dst.write(data + b"\0" * (new_room - len(data)))
+            after = off + room
+            if end > after:
+                _copy_range(src, dst, after, end - after)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.isfile(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        raise
+    return True
+
+
+def replace_entry(game, img, n, data):
+    path = os.path.join(game, "img", img)
+    bak = _backup_path(game, img, n)
+    if not os.path.isfile(bak):
+        with open(path, "rb") as f:
+            _, toc = _toc(f)
+            off, size = toc[n]
+            f.seek(off)
+            old = f.read(size)
+        os.makedirs(os.path.dirname(bak), exist_ok=True)
+        with open(bak, "wb") as g:
+            g.write(struct.pack("<II", off, size) + old)
+    rebuilt = _write_entry(path, n, data, exact_size=False)
+    return "%s #%d%s" % (img, n, " (rebuilt .img)" if rebuilt else "")
 
 
 def restore(game, img, n):
     bak = _backup_path(game, img, n)
     b = open(bak, "rb").read()
-    off, size = struct.unpack_from("<II", b, 0)
-    with open(os.path.join(game, "img", img), "r+b") as f:
-        cnt, toc = _toc(f)
-        f.seek(0, 2)
-        end = f.tell()
-        room = min([o for o, s in toc if o > off] + [end]) - off
-        f.seek(off)
-        f.write(b[8:8 + size] + b"\0" * max(0, room - size))   # the entry and its original zero padding
-        f.seek(8 + 8 * n)
-        f.write(struct.pack("<II", off, size))
+    _, size = struct.unpack_from("<II", b, 0)
+    _write_entry(os.path.join(game, "img", img), n, b[8:8 + size], exact_size=True)
 
 
 def restore_all(game):

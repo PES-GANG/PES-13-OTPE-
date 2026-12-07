@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.10
+- **Fixed crash on startup when editing `.img` files without kitserver**: PES 2013's CRI ADXF reader computes every AFS
+  entry's offset by summing `ceil(size / 2048)` from entry 0 instead of reading the per-entry offsets. Writing a smaller
+  entry size in `dt04.img #77` or `dt0c.img` kits shifted all following entries (crashing on `dt04.img #78`).
+  `gamefiles.replace_entry` now keeps the slot's 2048-byte sector count (zero-padded) when the new entry fits in place,
+  and rebuilds the `.img` sequentially when an entry grows past its slot.
+
 ## 0.0.9
 - Before changing anything for the emblem/kits, the Stealer **asks whether the game uses kitserver 13**:
   - Yes: as before (emblem pack through afs2fs, kits in GDB\uni).

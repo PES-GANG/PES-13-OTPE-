@@ -217,18 +217,39 @@ def pack_test():
 def gamefiles_test():
     import struct
     from pes13otpe import gamefiles
+
+    def check_adxf(path):
+        with open(path, "rb") as fp:
+            _, toc = gamefiles._toc(fp)
+        cur = toc[0][0]
+        for i, (o, s) in enumerate(toc):
+            check(s == 0 or o == cur, "CRI ADXF sequential offset matches TOC for entry %d" % i)
+            cur += (s + 2047) & ~2047
+
     g = tempfile.mkdtemp()
     os.makedirs(os.path.join(g, "img"))
     p = os.path.join(g, "img", "dt0c.img")
-    f = bytearray(b"AFS\0" + struct.pack("<I", 3) + struct.pack("<II", 2048, 100) + struct.pack("<II", 4096, 50)
-                  + struct.pack("<II", 6144, 10) + b"\0" * 8)
-    f += b"\0" * (2048 - len(f)) + b"A" * 100 + b"\0" * 1948 + b"B" * 50 + b"\0" * 1998 + b"C" * 10 + b"\0" * 2038
+    # Entry 0: 2 sectors (3000 bytes), Entry 1: 1 sector (50 bytes), Entry 2: 1 sector (10 bytes)
+    f = bytearray(b"AFS\0" + struct.pack("<I", 3)
+                  + struct.pack("<II", 2048, 3000)
+                  + struct.pack("<II", 6144, 50)
+                  + struct.pack("<II", 8192, 10)
+                  + struct.pack("<II", 8192, 0))
+    f += b"\0" * (2048 - len(f)) + b"A" * 3000 + b"\0" * 1096 + b"B" * 50 + b"\0" * 1998 + b"C" * 10 + b"\0" * 2038
     open(p, "wb").write(f)
+    # 1. Shrinking entry 0 from 2 sectors (3000 B) to 1 sector (300 B) must keep 2-sector TOC size & zero padding
     gamefiles.replace_entry(g, "dt0c.img", 0, b"x" * 300)
+    check_adxf(p)
+    e0 = afs.read_img_entry(p, 0)
+    check(e0.startswith(b"x" * 300) and e0[300:] == b"\0" * (len(e0) - 300) and len(e0) == 3000,
+          "shrunk AFS entry keeps CRI ADXF sector count with zero padding")
+    # 2. Growing entry 1 past 1 sector (5000 B = 3 sectors) must rebuild sequentially
     gamefiles.replace_entry(g, "dt0c.img", 1, b"y" * 5000)
-    check(afs.read_img_entry(p, 0) == b"x" * 300 and afs.read_img_entry(p, 1) == b"y" * 5000
-          and afs.read_img_entry(p, 2) == b"C" * 10, "AFS entries replaced in place / moved to the end")
-    check(gamefiles.restore_all(g) == 2 and open(p, "rb").read()[:len(f)] == bytes(f), "game files restored")
+    check_adxf(p)
+    check(afs.read_img_entry(p, 1) == b"y" * 5000 and afs.read_img_entry(p, 2) == b"C" * 10,
+          "grown AFS entry rebuilds .img sequentially")
+    # 3. Restore all must bring back the exact original bytes
+    check(gamefiles.restore_all(g) == 2 and open(p, "rb").read() == bytes(f), "game files restored byte-exact")
 
 
 if __name__ == "__main__":
