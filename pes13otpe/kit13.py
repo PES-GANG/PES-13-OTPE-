@@ -10,14 +10,21 @@ W, H = 1024, 512
 
 # region -> (box, colour of the UV test kit, note)
 REGIONS = {
-    "torso":  ((0, 0, 605, 275), (200, 40, 40), "shirt body, one wrap: front centre x=195, back centre x~493, "
-                                                "side outlines x=29 and x=357; collar at the top (y=0)"),
+    "torso":  ((0, 0, 605, 275), (200, 40, 40), "shirt body, one wrap (confirmed in the game): x grows from the player's "
+                                                "RIGHT side (x=29) across the FRONT (centre x=195) to the LEFT side "
+                                                "(x=357), then the BACK (centre x~493) back to x=29; collar at y=0, hem y=274"),
+    "armband": ((0, 0, 85, 100), (255, 140, 0), "captain armband (confirmed: drawn from this box on the left arm; the "
+                                                "game's Barcelona has the senyera here). Inside the torso's unused "
+                                                "armhole corner"),
+    "armband2": ((300, 0, 385, 100), (255, 200, 0), "? second armband box (long sleeves?)"),
     "trim":   ((605, 0, 629, 286), (230, 150, 30), "? narrow strip next to the torso (collar band?)"),
-    "sleeves": ((629, 0, 1024, 373), (40, 90, 200), "? both sleeves; horizontal line at y=184, vertical line "
-                                                     "x=863; league patches baked at x~800 and x~963, y 269-297"),
-    "shorts": ((0, 275, 605, 512), (40, 160, 70), "waistband y 286-301, front centre x=195, back seam x~493, "
-                                                  "side stripes x~55 / x~330, hem y=498; transparent leg slits"),
-    "socks":  ((629, 373, 1024, 512), (150, 60, 170), "two socks side by side (~197 px each), turnover y 373-400"),
+    "sleeves": ((629, 0, 1024, 373), (40, 90, 200), "x = along the arm, y = around it (confirmed). y 0-184 RIGHT sleeve, "
+                                                     "y 184-372 LEFT sleeve. Short sleeve ~x 863-1024 (cuff at x 1024); "
+                                                     "x 629-863 = ? forearm of long sleeves (cuff at x 629)"),
+    "shorts": ((0, 275, 605, 512), (40, 160, 70), "same wrap as the torso (confirmed: right side x~29, front x=195, left "
+                                                  "x~357); waistband y 286-301, hem y=498; transparent leg slits"),
+    "socks":  ((629, 373, 1024, 512), (150, 60, 170), "two socks side by side (~197 px each): x 829-1024 = LEFT sock "
+                                                      "(seen in the game), x 629-829 = ? right sock; top y 373-400"),
 }
 
 FRONT_CENTRE_X, BACK_CENTRE_X = 195, 493
@@ -39,6 +46,8 @@ def uv_test_kit(cell=32):
     small, big = _font(11), _font(28)
     cols = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"
     for name, ((x0, y0, x1, y1), rgb, _) in REGIONS.items():
+        if name.startswith("armband"):
+            d.rectangle([x0, y0, x1 - 1, y1 - 1], fill=rgb)
         for y in range(0, H, cell):
             for x in range(0, W, cell):
                 if not (x0 <= x < x1 and y0 <= y < y1):
