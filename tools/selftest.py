@@ -160,12 +160,51 @@ def save_test(eb):
             os.remove(os.path.join(os.path.dirname(path), f))
 
 
+def assets_test(eb):
+    from PIL import Image
+    from pes13otpe import assets, flkits
+    team = eb.teams[101]
+    img = Image.new("RGBA", (200, 180), (200, 30, 30, 255))
+    n = assets.set_emblem(eb, team, img)
+    back = assets.get_emblem(eb, n)
+    px = back.getpixel((64, 64))
+    check(abs(px[0] - 200) <= 4 and px[3] == 255, "emblem written and read back (slot %d)" % n)
+    o = E.N_OFF + team.n_idx * E.N_REC + 1446
+    check(eb.data[o] | eb.data[o + 1] << 8 == 0x8000 | n, "team points to its edited emblem")
+    src = Image.new("RGB", (2048, 2048), (20, 40, 160))
+    kit = assets.convert(src)
+    check(kit.mode == "P" and kit.size == (1024, 512), "PES 2021 kit -> 1024x512 8-bit kit.png")
+    gdb = tempfile.mkdtemp()
+    tpl = os.path.join(gdb, "uni", "X", "pa")
+    os.makedirs(tpl)
+    for f in ("font.png", "numbers.png"):
+        Image.new("P", (8, 8)).save(os.path.join(tpl, f))
+    open(os.path.join(tpl, "config.txt"), "w").write("model = 12\nmain.color = 000000\n")
+    open(os.path.join(gdb, "uni", "map.txt"), "w").write('101, "X"\n')
+
+    class K:
+        kind, label, texture = "1st", "Home", "t"
+    flkits.team_kits = lambda files, tid: [K()]
+    flkits.texture = lambda files, name: src
+    ft = fl.FLTeam(9, "Universidad de Chile")
+    rep = assets.steal_kits(object(), ft, team, gdb)
+    print("\n".join(rep))
+    d = os.path.join(gdb, "uni", "OTPE", "Universidad de Chile", "pa")
+    check(all(os.path.isfile(os.path.join(d, f)) for f in ("kit.png", "font.png", "numbers.png", "config.txt")),
+          "kit folder installed with font/numbers from the GDB")
+    cfg = open(os.path.join(d, "config.txt"), encoding="utf-8").read()
+    check("model = 12" in cfg and "main.color = 1428A0" in cfg, "config.txt from the template with the kit colours")
+    m = open(os.path.join(gdb, "uni", "map.txt"), encoding="utf-8").read()
+    check('#101, "X"' in m and '101, "OTPE\\Universidad de Chile"' in m, "map.txt: old line commented, new line added")
+
+
 if __name__ == "__main__":
     crypt_tests()
     eb = build_edit()
     check(len(eb.squad_teams()) == 3, "3 teams with squads")
     steal_test(eb)
     save_test(eb)
+    assets_test(eb)
     from pes13otpe import kit13
     k = kit13.uv_test_kit()
     check(k.mode == "P" and k.size == (1024, 512), "UV test kit is 1024x512 8-bit")

@@ -7,6 +7,7 @@ PES 13: OTPE = PES 6 Stealer + PES 6: OTPE, for PES 2013 PC. Python 3, PySide6, 
 |---|---|
 | `pes13otpe/editbin.py` | PES 2013 EDIT.bin: encryption (numpy LCG, CRC16/CRC32), players (228 B), team names, squads, tactics (formation roles, takers). |
 | `pes13otpe/steal.py` | FL team -> PES 2013 team: plan (XI for the formation, numbers, matching), records for new players, conversion, apply. `Nations` learns the nationality numbers. |
+| `pes13otpe/assets.py` | Stealer assets: FL emblem -> EDIT.bin edited emblem; FL kit (PES 2021 layout) -> PES 2013 kit.png (mapping in `T`) and install in GDB\\uni. |
 | `pes13otpe/kit13.py` | PES 2013 kit texture: regions of the 1024×512 kit.png, UV test kit, 8-bit conversion. |
 | `pes13otpe/gdb13.py` | Kitserver 13 `GDB/faces/map.txt` (comment lines by player id). |
 | `pes13otpe/fl.py`, `fledit.py`, `cpk.py`, `ftex.py`, `flkits.py` | Football Life readers, copied from PES 6 Stealer (`flkits.py` = its `kits.py` without the PES 6 parts). Keep them in sync with the Stealer. |
@@ -29,5 +30,5 @@ PES 13: OTPE = PES 6 Stealer + PES 6: OTPE, for PES 2013 PC. Python 3, PySide6, 
 ## Open items
 1. Check in the game: card mapping (doc 06 names are not confirmed), DEF/ATK awareness 1-3 thresholds, empty
    squad slot number (written as 0), national teams = ids 1..99 (`editbin.NATIONAL_MAX_ID`).
-2. Kits: confirm `kit13.REGIONS` in the game with the UV test kit (sleeves, trim strip, socks), then kit maker + FL kit converter.
+2. Kits: check stolen kits in the game (PES 2021 side of `assets.T` comes from PES 6 Stealer and was not checked there either); kit maker; numbers/font from FL's _back/_name textures.
 3. Faces; FL option file players; whole league; `.pes13team` export.

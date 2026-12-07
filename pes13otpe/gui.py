@@ -5,13 +5,13 @@ import os
 import sys
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from . import __version__, editbin as E, fl, flkits, kit13, steal
+from . import __version__, assets, editbin as E, fl, flkits, kit13, steal
 
 APP = "PES 13: OTPE"
 
@@ -64,40 +64,32 @@ class Main(QMainWindow):
         if os.path.isfile(icon):
             self.setWindowIcon(QIcon(icon))
         self.settings = load_settings()
-        self.eb = self.db = self.nations = self.plan = None
+        self.eb = self.db = self.nations = self.plan = self.files = None
         self.dirty = False
 
         top = QGridLayout()
         self.edit_field = QLineEdit(readOnly=True)
-        self.fl_field = QLineEdit(readOnly=True)
-        self.gdb_field = QLineEdit(readOnly=True, placeholderText="optional: old face/hair lines of reused ids "
-                                                                  "are commented out")
+        self.gdb_field = QLineEdit(readOnly=True, placeholderText="kitserver\\GDB of PES 2013: stolen kits go to uni, "
+                                                                  "old faces of reused ids are commented out")
         b_open, b_save = QPushButton("Open..."), QPushButton("Save")
-        b_game, b_tables = QPushButton("Game folder..."), QPushButton("Tables folder...")
         b_gdb = QPushButton("Browse...")
         b_open.clicked.connect(self.open_edit)
         b_save.clicked.connect(self.save_edit)
-        b_game.clicked.connect(lambda: self.choose_fl(tables=False))
-        b_tables.clicked.connect(lambda: self.choose_fl(tables=True))
         b_gdb.clicked.connect(self.choose_gdb)
         top.addWidget(QLabel("PES 2013 EDIT.bin"), 0, 0)
         top.addWidget(self.edit_field, 0, 1)
         top.addWidget(b_open, 0, 2)
         top.addWidget(b_save, 0, 3)
-        top.addWidget(QLabel("Football Life"), 1, 0)
-        top.addWidget(self.fl_field, 1, 1)
-        top.addWidget(b_game, 1, 2)
-        top.addWidget(b_tables, 1, 3)
-        top.addWidget(QLabel("Kitserver GDB"), 2, 0)
-        top.addWidget(self.gdb_field, 2, 1)
-        top.addWidget(b_gdb, 2, 2)
+        top.addWidget(QLabel("Kitserver GDB"), 1, 0)
+        top.addWidget(self.gdb_field, 1, 1)
+        top.addWidget(b_gdb, 1, 2)
 
         tabs = QTabWidget()
-        tabs.addTab(self.squads_tab(), "Squads")
+        tabs.addTab(self.squads_tab(), "Stealer")
         tabs.addTab(self.kits_tab(), "Kits")
         tabs.addTab(self.roadmap("Faces — later (PES 2013 face/hair .bin for kitserver fserv)."), "Faces")
 
-        self.status = QLabel("Open your EDIT.bin and choose Football Life's game folder.")
+        self.status = QLabel("Open your EDIT.bin; in the Stealer tab choose SP Football Life 2027.")
         self.status.setWordWrap(True)
         w = QWidget()
         v = QVBoxLayout(w)
@@ -115,8 +107,6 @@ class Main(QMainWindow):
         src = self.settings.get("fl")
         if src and os.path.isdir(src):
             self.load_fl(src, self.settings.get("fl_tables", False))
-        elif flkits.default_game("fl2027"):
-            self.load_fl(flkits.default_game("fl2027"), False)
 
     def kits_tab(self):
         w = QWidget()
@@ -151,6 +141,17 @@ class Main(QMainWindow):
 
     # ------------------------------------------------------------ Squads tab
     def squads_tab(self):
+        self.source = QComboBox()
+        self.source.addItems(["SP Football Life 2027", "Other folder (game)...", "FL Mod Studio tables..."])
+        self.source.activated.connect(self.source_chosen)
+        self.fl_field = QLineEdit(readOnly=True, placeholderText="choose the source on the left")
+        src_row = QHBoxLayout()
+        src_row.addWidget(QLabel("Steal from"))
+        src_row.addWidget(self.source)
+        src_row.addWidget(self.fl_field, 1)
+        b_load = QPushButton("Load")
+        b_load.clicked.connect(lambda: self.source_chosen(self.source.currentIndex()))
+        src_row.addWidget(b_load)
         self.league = QComboBox()
         self.league.currentIndexChanged.connect(self.fill_fl)
         self.fl_filter = QLineEdit(placeholderText="Filter")
@@ -187,7 +188,19 @@ class Main(QMainWindow):
         self.rename = QCheckBox("Rename the PES 2013 team")
         for c in (self.keep, self.stats, self.rename):
             c.toggled.connect(self.make_plan)
-        b_steal = QPushButton("Steal squad")
+        self.do_emblem = QCheckBox("Steal the emblem (EDIT.bin)")
+        self.do_kits = QCheckBox("Steal the kits (GDB\\uni)")
+        self.do_emblem.setChecked(True)
+        self.do_kits.setChecked(True)
+        b_steal = QPushButton("STEAL SQUAD")
+        b_steal.setMinimumHeight(64)
+        b_steal.setMinimumWidth(260)
+        f = QFont()
+        f.setPointSize(16)
+        f.setBold(True)
+        b_steal.setFont(f)
+        b_steal.setStyleSheet("QPushButton{background:#c62828;color:white;border-radius:8px;padding:8px 24px}"
+                              "QPushButton:hover{background:#e53935}")
         b_steal.clicked.connect(self.do_steal)
         self.report = QPlainTextEdit(readOnly=True)
         self.report.setMaximumHeight(140)
@@ -196,8 +209,13 @@ class Main(QMainWindow):
         mv.setContentsMargins(0, 0, 0, 0)
         mv.addWidget(self.table, 1)
         opts = QHBoxLayout()
+        col1, col2 = QVBoxLayout(), QVBoxLayout()
         for c in (self.keep, self.stats, self.rename):
-            opts.addWidget(c)
+            col1.addWidget(c)
+        for c in (self.do_emblem, self.do_kits):
+            col2.addWidget(c)
+        opts.addLayout(col1)
+        opts.addLayout(col2)
         opts.addStretch(1)
         opts.addWidget(b_steal)
         mv.addLayout(opts)
@@ -208,7 +226,22 @@ class Main(QMainWindow):
         sp.addWidget(mid)
         sp.addWidget(right)
         sp.setSizes([260, 760, 260])
-        return sp
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.addLayout(src_row)
+        v.addWidget(sp, 1)
+        return w
+
+    def source_chosen(self, i):
+        if i == 0:
+            g = flkits.default_game("fl2027")
+            if g is None:
+                self.status.setText("SP Football Life 2027 was not found: choose its folder (Other folder...).")
+                self.choose_fl(tables=False)
+            else:
+                self.load_fl(g, False)
+        else:
+            self.choose_fl(tables=(i == 2))
 
     # ------------------------------------------------------------ EDIT.bin
     def open_edit(self):
@@ -275,11 +308,17 @@ class Main(QMainWindow):
                 else:
                     cache = os.path.join(os.path.dirname(settings_file()), "cpk-index")
                     src = flkits.FLFiles(folder, cache)
+                    self.files = src
                 self.db = fl.FLDatabase(src)
         except (OSError, ValueError) as e:
             self.status.setText("Could not read Football Life: %s" % e)
             return
         self.settings["fl"], self.settings["fl_tables"] = folder, tables
+        if not tables:
+            self.settings["fl_game"] = folder
+            self.source.setCurrentIndex(0 if folder == flkits.default_game("fl2027") else 1)
+        else:
+            self.source.setCurrentIndex(2)
         save_settings(self.settings)
         self.fl_field.setText(folder)
         self.nations = None
@@ -316,6 +355,17 @@ class Main(QMainWindow):
                 self.pes_list.setCurrentItem(pi)
                 return
         self.make_plan()
+
+    def fl_game_files(self):
+        """FL's game files (for emblems and kits), also when the squads came from FL Mod Studio's tables."""
+        if self.files is None:
+            g = self.settings.get("fl_game") or flkits.default_game("fl2027")
+            if g and os.path.isdir(g):
+                try:
+                    self.files = flkits.FLFiles(g, os.path.join(os.path.dirname(settings_file()), "cpk-index"))
+                except (OSError, ValueError):
+                    return None
+        return self.files
 
     def choose_gdb(self):
         d = QFileDialog.getExistingDirectory(self, "Kitserver GDB folder (or the PES 2013 game folder)",
@@ -363,7 +413,29 @@ class Main(QMainWindow):
             QMessageBox.information(self, APP, "Choose a Football Life team and a PES 2013 team first.")
             return
         with Busy(self, "Stealing..."):
-            rep = steal.apply(self.eb, self.nations, self.plan, self.gdb_field.text() or None)
+            gdb = self.gdb_field.text() or None
+            rep = steal.apply(self.eb, self.nations, self.plan, gdb)
+            extra = []
+            files = self.fl_game_files() if (self.do_emblem.isChecked() or self.do_kits.isChecked()) else None
+            if (self.do_emblem.isChecked() or self.do_kits.isChecked()) and files is None:
+                extra.append("  Emblem/kits: they need Football Life's game folder (Steal from: SP Football Life 2027).")
+            if files is not None and self.do_emblem.isChecked():
+                try:
+                    img = assets.emblem_image(files, self.plan.fl_team.id)
+                    if img is None:
+                        extra.append("  Emblem: FL has none for this team.")
+                    else:
+                        n = assets.set_emblem(self.eb, self.plan.team, img)
+                        extra.append("  Emblem: edited emblem %d of the EDIT.bin." % n)
+                except (OSError, ValueError) as e:
+                    extra.append("  Emblem: %s" % e)
+            if files is not None and self.do_kits.isChecked():
+                try:
+                    extra += assets.steal_kits(files, self.plan.fl_team, self.plan.team, gdb)
+                except (OSError, ValueError) as e:
+                    extra.append("  Kits: %s" % e)
+            if extra:
+                rep = rep.replace("\n\nAbilities", "\n" + "\n".join(extra) + "\n\nAbilities", 1)
         self.dirty = True
         tid = self.plan.team.id
         self.fill_pes()

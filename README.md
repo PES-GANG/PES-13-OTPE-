@@ -9,15 +9,15 @@ author, made compatible with PES 2013:
 - **[PES 6: OTPE](https://github.com/javierchileno33/PES-6-EDITOR-OFF-THE-FIELD-EDITOR)**: kit studio and
   other off-the-pitch assets.
 
-## Features (0.0.1)
-### Squads tab — Football Life → EDIT.bin
+## Features (0.0.4)
+### Stealer tab — Football Life → EDIT.bin (squad, emblem, kits)
 1. **Open...** your `EDIT.bin` (`Documents\KONAMI\Pro Evolution Soccer 2013\save`, or the patch's folder, e.g. `PesJP`).
-2. **Game folder...**: Football Life's folder (squads are read from its `.cpk` files), or **Tables folder...**:
-   FL Mod Studio's unpacked tables (`common\etc\pesdb`).
-3. Optional: the **Kitserver GDB** folder, so old face/hair lines of reused player ids are commented out in
-   `GDB\faces\map.txt` (with a backup).
+2. **Steal from**: *SP Football Life 2027* (its folder is found by itself), another game folder, or FL Mod Studio's
+   unpacked tables (`common\etc\pesdb`; emblems and kits still need the game folder).
+3. The **Kitserver GDB** folder of PES 2013: stolen kits go to `GDB\uni\OTPE\<team>` (`pa`, `pb`, `ga`, `gb`) and
+   `uni\map.txt` points the team id to them; old face/hair lines of reused player ids are commented out (backups made).
 4. Choose the FL team on the left and the PES 2013 team on the right (same name is selected by itself), check the
-   plan, **Steal squad**, then **Save** (the first save keeps `EDIT.bin.bak-<date>`).
+   plan, choose *Steal the emblem* / *Steal the kits*, press **STEAL SQUAD**, then **Save** (the first save keeps `EDIT.bin.bak-<date>`).
 
 What it does:
 - The starting eleven is chosen for the PES 2013 team's own formation (formation copy 1 of the tactics record).
@@ -26,6 +26,9 @@ What it does:
 - New players take the records of free agents (in no squad): copies of a squad player first, then the weakest.
 - Abilities (26), cards (P/S), positions, foot, side, weak foot, form, injury, age, height, weight and
   nationality are converted from PES 2021 values (approximate). Set-piece takers and captain are set in the XI.
+- **Emblem**: FL's emblem becomes an edited emblem of the EDIT.bin (one of its 50 slots of 128×128).
+- **Kits**: FL's home/away/goalkeeper kits are converted to the PES 2013 kit layout confirmed in the game (doc 18) and
+  installed with kitserver 13 (it needs a kit already in the GDB to copy `font.png`, `numbers.png` and `config.txt`).
 - PES 2013's nationality list is not documented, so it is **learned from the EDIT.bin** (national team squads and
   players with the same name in both games).
 

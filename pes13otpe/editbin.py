@@ -25,6 +25,8 @@ LANGS, LANG_LEN = 20, 72
 SLOTS = 32
 FORM_OFF = 1628          # first of the 4 formation copies (the one the game uses)
 FORM_LEN = 196
+EMB_OFF, EMB_W, EMB_N = 5381596, 128, 50   # edited emblems (doc 13)
+EMB_SIZE = EMB_W * EMB_W * 3
 NATIONAL_MAX_ID = 99     # team ids 1..99 are national teams (assumption, see docs)
 
 # registered position codes (byte 121 bits 4-7)

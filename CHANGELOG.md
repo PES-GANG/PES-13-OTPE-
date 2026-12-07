@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.4
+- **Stealer** tab (was Squads): "Steal from" chooses SP Football Life 2027 (found by itself), another game folder or
+  FL Mod Studio's tables; big **STEAL SQUAD** button.
+- The Stealer also steals the **emblem** (FL emblem -> edited emblem of the EDIT.bin, 128x128) and the **kits**
+  (FL kits converted to PES 2013 kit.png and installed in kitserver GDB\uni\OTPE\<team>, pa/pb/ga/gb, map.txt by team
+  id; font.png/numbers.png/config.txt taken from a kit already in the GDB). Backups of map.txt and replaced folders.
+
 ## 0.0.3
 - Kit map checked in the game with the UV test kit: torso/shorts wrap and sides, sleeves (x along the arm,
   right sleeve y 0-184, left y 184-372, shoulder at x~1024 and wrist at x=629 with long sleeves), back centre, both socks, and the **captain armband** box (x 0-85, y 0-100).
