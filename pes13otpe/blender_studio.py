@@ -32,15 +32,17 @@ def find_blender(preferred=None):
 
 
 def stage_addon(work):
-    """Copies the Blender script out of the .exe's temporary folder (Blender may outlive the program)."""
+    """Copies the Blender scripts out of the .exe's temporary folder (Blender may outlive the program)."""
     here = os.path.dirname(os.path.abspath(__file__))
-    for src in (os.path.join(here, ADDON), os.path.join(getattr(sys, "_MEIPASS", here), "pes13otpe", ADDON)):
-        if os.path.isfile(src):
-            os.makedirs(work, exist_ok=True)
-            dst = os.path.join(work, ADDON)
-            shutil.copyfile(src, dst)
-            return dst
-    raise FileNotFoundError("The Blender script is missing from this build; download the latest release.")
+    os.makedirs(work, exist_ok=True)
+    for name in (ADDON, "kitmesh.py"):
+        for src in (os.path.join(here, name), os.path.join(getattr(sys, "_MEIPASS", here), "pes13otpe", name)):
+            if os.path.isfile(src):
+                shutil.copyfile(src, os.path.join(work, name))
+                break
+        else:
+            raise FileNotFoundError("The Blender scripts are missing from this build; download the latest release.")
+    return os.path.join(work, ADDON)
 
 
 def launch(exe, texture, work):

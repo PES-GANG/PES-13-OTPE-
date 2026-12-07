@@ -9,7 +9,7 @@ author, made compatible with PES 2013:
 - **[PES 6: OTPE](https://github.com/javierchileno33/PES-6-EDITOR-OFF-THE-FIELD-EDITOR)**: kit studio and
   other off-the-pitch assets.
 
-## Features (0.0.14)
+## Features (0.0.15)
 ### Stealer tab — Football Life → EDIT.bin (squad, emblem, kits)
 1. **Open...** your `EDIT.bin` (`Documents\KONAMI\Pro Evolution Soccer 2013\save`, or the patch's folder, e.g. `PesJP`).
 2. **Steal from**: *SP Football Life 2027* (its folder is found by itself), another game folder, or FL Mod Studio's
@@ -43,12 +43,12 @@ What it does:
 
 ### Kits tab — kit maker for kitserver 13
 1. Choose the PES 2013 folder, the team (or its id) and the kit (home, away, goalkeepers).
-2. *Load from the game's GDB*, *New plain kit* or *Import PNG*; **Open in Blender** (Blender 4/5) to paint it on a
+2. *Load from kitserver (GDB)*, *Load from the game files (.img)*, *New plain kit* or *Import PNG*; **Open in Blender** (Blender 4/5) to paint it on a
    3D player and press *Save to OTPE*.
 3. Choose the font and colours of the name and numbers, their sizes and positions.
 4. **Install in kitserver** and restart the game.
 
-The 3D model and the back preview are approximations of the game's; *Save UV test kit* is still there to check where
+The window shows the whole kit in 3D (drag to turn). The 3D shape and the name/number placement are approximations of the game's; *Save UV test kit* is still there to check where
 each texture spot lands.
 
 ### Roadmap

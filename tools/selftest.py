@@ -388,7 +388,7 @@ def extract_team_test(eb):
 
 
 def kitmaker_test():
-    from pes13otpe import kitmaker as K
+    from pes13otpe import kit3d, kitmaker as K
     white, black = (255, 255, 255), (0, 0, 0)
     n = K.render_numbers("", {p: (white, black) for p in ("back", "front", "shorts")})
     f = K.render_font("", white, black)
@@ -411,7 +411,10 @@ def kitmaker_test():
         got = K.load_kit(uni, 269, "Audax", "pa")
         check(K.parse_config(got["config"])["number.size"] == "25" and got["numbers"] is None, "config updated")
         check(os.path.isfile(os.path.join(d, "kit.png.bak-2")), "backup of the replaced kit")
-        K.back_preview(got["kit"], n, f, {"name.shape": "type4"}, "ABUFOM", "10")
+        dressed = K.dressed(got["kit"], n, f, {"name.shape": "type4"}, "ABUFOM ECHEVERRIA", "10")
+        check(dressed.size == (1024, 512) and dressed.tobytes() != got["kit"].tobytes(), "name and number on the kit")
+        view = kit3d.Model(0.004).render(dressed, 30.0, 200, 300)
+        check(view.shape == (300, 200, 3) and len(set(map(tuple, view[::7, ::7].reshape(-1, 3)))) > 2, "3D preview")
 
 
 if __name__ == "__main__":

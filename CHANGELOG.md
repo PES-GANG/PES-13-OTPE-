@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.15
+- **Load from the game files (.img)**: the team's own home/away/goalkeeper kit is read from `dt0c.img` / `dt0f.img`
+  (no kitserver GDB needed).
+- **3D preview** of the whole kit (shirt, sleeves, collar, shorts, socks) with name and numbers; drag to turn it.
+
 ## 0.0.14
 - **Kits tab: kit maker for kitserver 13.** Load a team's kit from the GDB or start a plain one, import/export the
   1024×512 PNG, and **Open in Blender**: a 3D player on the PES 2013 kit layout in Texture Paint; *Save to OTPE* sends

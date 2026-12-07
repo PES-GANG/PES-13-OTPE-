@@ -13,7 +13,7 @@ import time
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import assets, kit13
+from . import afs, assets, gamefiles, kit13
 
 SLOTS = (("pa", "Home"), ("pb", "Away"), ("ga", "Goalkeeper 1"), ("gb", "Goalkeeper 2"))
 
@@ -243,6 +243,21 @@ def install(uni, team_id, team_name, slot, kit, values, numbers=None, font=None,
     return d
 
 
+# ------------------------------------------------------------------ the game's own kits
+def game_kit(game, eb, team, slot):
+    """(kit image, "dt0c.img #n") of the team's kit inside the game's .img files. eb: EDIT.bin or Libertadores."""
+    base = gamefiles.kit_base(eb, team, game)
+    if base is None:
+        raise ValueError("%s has no kit of its own in the game files (no kit base)." % team.name())
+    img, n = gamefiles.kit_entry_of(base, slot in ("ga", "gb"))
+    body = afs.unpack_entry(afs.read_img_entry(gamefiles.img_path(game, img), n))[0]
+    items = afs.Container(body).items
+    k = 1 if slot in ("pb", "gb") else 0
+    if k >= len(items):
+        raise ValueError("%s #%d has no second kit." % (img, n))
+    return afs.we00_image(afs.item_texture(items[k][1])).convert("RGBA"), "%s #%d" % (img, n)
+
+
 # ------------------------------------------------------------------ new kit and preview
 def plain_kit(shirt, shorts, socks, trim):
     """A one-colour kit to start painting."""
@@ -254,14 +269,10 @@ def plain_kit(shirt, shorts, socks, trim):
     return im
 
 
-def back_preview(kit, numbers, font, values, name, number):
-    """The back of the shirt with name and number. Sizes and heights are approximate (not the game's renderer)."""
-    cx = kit13.BACK_CENTRE_X
-    wide = Image.new("RGBA", (kit13.W + 200, 275), (0, 0, 0, 255))
-    torso = kit.convert("RGBA").crop((0, 0, 605, 275))
-    wide.paste(torso, (0, 0))
-    wide.paste(torso, (605, 0))                      # the shirt wraps around
-    im = wide.crop((cx - 150, 0, cx + 150, 275))
+def dressed(kit, numbers, font, values, name, number):
+    """A copy of the kit with name and numbers drawn on it, for the 3D preview. Sizes and places are approximate
+    (the game draws them itself from config.txt)."""
+    im = kit.convert("RGBA").copy()
 
     def val(key):
         try:
@@ -269,17 +280,31 @@ def back_preview(kit, numbers, font, values, name, number):
         except ValueError:
             return float(NUMERIC[key][0])
 
-    if numbers is not None and number:
+    digits = [int(c) for c in (number or "") if c in "0123456789"]
+
+    def put_number(part, cx, y, h):
+        if numbers is None or not digits:
+            return
         sheet = numbers.convert("RGBA")
-        h = int(30 + val("number.size") * 4)
+        ox, oy, cw, ch = DIGITS[part][:4]
         w = max(1, h // 2)
-        digits = [sheet.crop(((n % 5) * 64, (n // 5) * 128, (n % 5) * 64 + 64, (n // 5) * 128 + 128))
-                  .resize((w, h), Image.LANCZOS) for n in (int(c) for c in number if c.isdigit())]
-        x = 150 - w * len(digits) // 2
-        y = int(190 - val("number.y") * 5)
-        for g in digits:
-            im.paste(g, (x, y), g)
+        x = int(cx - w * len(digits) / 2)
+        for n in digits:
+            g = sheet.crop((ox + n % 5 * cw, oy + n // 5 * ch, ox + n % 5 * cw + cw, oy + n // 5 * ch + ch))
+            g = g.resize((w, h), Image.LANCZOS)
+            im.paste(g, (x, int(y)), g)
             x += w
+
+    cx = kit13.BACK_CENTRE_X
+    put_number("back", cx, 190 - val("number.y") * 5, int(30 + val("number.size") * 4))
+    if values.get("front.number.show") == "1":
+        put_number("front", kit13.FRONT_CENTRE_X + (val("front.number.x") - 14) * 8,
+                   200 - val("front.number.y") * 5, int(10 + val("front.number.size") * 4))
+    side = values.get("shorts.number.location", "left")
+    if side != "off":                       # the player's left leg is x 195..493
+        put_number("shorts", (280 if side == "left" else 110) + (val("shorts.number.x") - 12) * 4,
+                   465 - val("shorts.number.y") * 6, int(14 + val("shorts.number.size") * 2))
+
     if font is not None and name and values.get("name.show", "1") != "0":
         sheet = font.convert("RGBA")
         h = int(8 + val("name.size"))
@@ -293,10 +318,13 @@ def back_preview(kit, numbers, font, values, name, number):
             else:
                 glyphs.append(Image.new("RGBA", (h // 2, 1)))
         total = sum(g.width + 2 for g in glyphs)
-        x = 150 - total // 2
+        if total > 210:                     # long names are squeezed, as the game does
+            glyphs = [g.resize((max(1, g.width * 210 // total), g.height), Image.LANCZOS) for g in glyphs]
+            total = sum(g.width + 2 for g in glyphs)
+        x = cx - total // 2
         y = int(145 - val("name.y") * 4.5)
         for g in glyphs:
-            t = (x + g.width / 2.0 - 150) / max(1.0, total / 2.0)
+            t = (x + g.width / 2.0 - cx) / max(1.0, total / 2.0)
             im.paste(g, (x, y + int(curve * t * t)), g)
             x += g.width + 2
     return im

@@ -1,6 +1,8 @@
 """The Kits tab: kit maker for kitserver 13 (texture in Blender, numbers, name letters, config.txt, install)."""
 
 import os
+import struct
+import zlib
 
 from PIL import Image
 from PySide6.QtCore import Qt, QTimer
@@ -9,7 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QFileDialog, 
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox,
                                QVBoxLayout, QWidget)
 
-from . import assets, blender_studio, kit13, kitmaker as K
+from . import assets, blender_studio, gamefiles, kit13, kit3d, kitmaker as K
 
 APP = "PES 13: OTPE"
 
@@ -54,6 +56,46 @@ class ColourButton(QPushButton):
         return c.red(), c.green(), c.blue()
 
 
+class View3D(QLabel):
+    """The whole kit in 3D: drag to turn it."""
+
+    def __init__(self):
+        super().__init__()
+        self.model = self.texture = None
+        self.yaw, self.drag = 180.0, None              # starts on the back: name and number
+        self.setFixedSize(460, 640)
+        self.setCursor(Qt.OpenHandCursor)
+
+    def show_kit(self, texture):
+        self.texture = texture
+        self.draw()
+
+    def turn(self, yaw):
+        self.yaw = float(yaw)
+        self.draw()
+
+    def draw(self):
+        if self.texture is None:
+            return
+        if self.model is None:
+            self.model = kit3d.Model()
+        a = self.model.render(self.texture, self.yaw, self.width(), self.height())
+        self.setPixmap(QPixmap.fromImage(QImage(a.tobytes(), self.width(), self.height(), self.width() * 3,
+                                                QImage.Format_RGB888).copy()))
+
+    def mousePressEvent(self, ev):
+        self.drag = ev.position().x()
+
+    def mouseMoveEvent(self, ev):
+        if self.drag is not None:
+            x = ev.position().x()
+            self.turn(self.yaw + (x - self.drag) * 0.8)
+            self.drag = x
+
+    def mouseReleaseEvent(self, ev):
+        self.drag = None
+
+
 class KitsTab(QWidget):
     def __init__(self, main, work_dir, save_settings):
         super().__init__()
@@ -77,12 +119,14 @@ class KitsTab(QWidget):
         self.slot = QComboBox()
         for code, label in K.SLOTS:
             self.slot.addItem("%s (%s)" % (label, code), code)
-        b_refresh, b_load = QPushButton("Refresh list"), QPushButton("Load from the game's GDB")
+        b_refresh, b_load = QPushButton("Refresh list"), QPushButton("Load from kitserver (GDB)")
+        b_files = QPushButton("Load from the game files (.img)")
         form.addRow("Find", self.filter)
         form.addRow("Team", self.team)
         form.addRow("Team id", self.team_id)
         form.addRow("Kit", self.slot)
         form.addRow(b_refresh, b_load)
+        form.addRow("", b_files)
         left.addWidget(box)
 
         # ---- texture
@@ -185,10 +229,16 @@ class KitsTab(QWidget):
         row.addWidget(self.pv_name)
         row.addWidget(self.pv_number)
         right.addLayout(row)
-        self.view_back, self.view_kit = QLabel(), QLabel()
+        self.view_3d, self.view_kit = View3D(), QLabel()
         self.view_numbers, self.view_font = QLabel(), QLabel()
-        right.addWidget(self.view_back, 0, Qt.AlignHCenter)
-        right.addWidget(QLabel("Back preview: approximate sizes and heights; check them in the game."))
+        row = QHBoxLayout()
+        for label, yaw in (("Front", 0), ("Back", 180), ("Left side", -90), ("Right side", 90)):
+            b = QPushButton(label)
+            b.clicked.connect(lambda _=False, a=yaw: self.view_3d.turn(a))
+            row.addWidget(b)
+        right.addLayout(row)
+        right.addWidget(self.view_3d, 0, Qt.AlignHCenter)
+        right.addWidget(QLabel("Drag to turn. Shape, sizes and positions are approximate; check them in the game."))
         right.addWidget(self.view_kit, 0, Qt.AlignHCenter)
         right.addWidget(self.view_numbers, 0, Qt.AlignHCenter)
         right.addWidget(self.view_font, 0, Qt.AlignHCenter)
@@ -212,6 +262,7 @@ class KitsTab(QWidget):
         self.slot.currentIndexChanged.connect(self.forget_work)
         b_refresh.clicked.connect(self.fill_teams)
         b_load.clicked.connect(self.load)
+        b_files.clicked.connect(self.load_game_files)
         b_new.clicked.connect(self.new_kit)
         b_imp.clicked.connect(self.import_png)
         b_exp.clicked.connect(self.export_png)
@@ -336,6 +387,29 @@ class KitsTab(QWidget):
         self.render_glyphs()
         self.main.status.setText("Loaded %s" % got["dir"])
 
+    def load_game_files(self):
+        game = gamefiles.game_dir(self.main.gdb_field.text())
+        d = self.team.currentData()
+        if game is None or self.main.eb is None or not d or d[0] != self.team_id.value():
+            QMessageBox.information(self, APP, "Open your EDIT.bin, choose the PES 2013 folder (the one with img\\) "
+                                               "at the top and pick a team from the list.")
+            return
+        try:
+            for src in [self.main.eb] + list(self.main.libs):
+                if d[0] in src.teams:
+                    kit, where = K.game_kit(game, src, src.teams[d[0]], self.slot.currentData())
+                    break
+        except (OSError, ValueError, IndexError, struct.error, zlib.error) as e:
+            QMessageBox.information(self, APP, "Could not read the kit from the game files:\n%s" % e)
+            return
+        self.work = None
+        self.kit = kit if kit.size == (kit13.W, kit13.H) else kit.resize((kit13.W, kit13.H), Image.LANCZOS)
+        self.own_numbers = self.own_font = None
+        self.make_glyphs.setChecked(False)          # the game keeps using its own numbers and letters
+        self.show_preview()
+        self.main.status.setText("Loaded %s's kit from %s. Tick \"Make new letters and numbers\" to replace "
+                                 "the game's." % (d[1], where))
+
     # ------------------------------------------------------------ texture
     def new_kit(self):
         self.work = None
@@ -441,8 +515,8 @@ class KitsTab(QWidget):
             return
         numbers, font = self.glyphs()
         grey = (110, 110, 110, 255)
-        back = K.back_preview(self.kit, numbers, font, self.values(), self.pv_name.text(), self.pv_number.text())
-        self.view_back.setPixmap(pixmap(back, 1.3))
+        self.view_3d.show_kit(K.dressed(self.kit, numbers, font, self.values(), self.pv_name.text(),
+                                        self.pv_number.text()))
         self.view_kit.setPixmap(pixmap(self.kit, 0.55, grey))
         for view, im, scale in ((self.view_numbers, numbers, 0.9), (self.view_font, font, 1.8)):
             if im is None:

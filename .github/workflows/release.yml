@@ -59,6 +59,7 @@ jobs:
           --version-file version_info.txt
           --add-data "pes13otpe/icon.png;pes13otpe"
           --add-data "pes13otpe/blender_addon.py;pes13otpe"
+          --add-data "pes13otpe/kitmesh.py;pes13otpe"
           run_otpe13.py
 
       - name: Release
