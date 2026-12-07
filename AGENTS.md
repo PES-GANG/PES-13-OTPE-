@@ -10,7 +10,7 @@ PES 13: OTPE = PES 6 Stealer + PES 6: OTPE, for PES 2013 PC. Python 3, PySide6, 
 | `pes13otpe/assets.py` | Stealer assets: FL emblem -> EDIT.bin edited emblem; FL kit (PES 2021 layout) -> PES 2013 kit.png (mapping in `T`) and install in GDB\\uni. |
 | `pes13otpe/afs.py` | .img (AFS) entries, containers (byte-exact rebuild), WE00 textures, afs2fs roots/files; emblem packs (dt04 #77, dt0f #2739). |
 | `pes13otpe/gamefiles.py` | Without kitserver: emblem/kits in place in dt04 / dt0c / dt0f (never rebuilt; OTPE-backups + restore). |
-| `pes13otpe/libertadores.py` | Copa Libertadores databases (`dt04.img` or Data Pack 6.0 `dt0f.img`) with EditBin's methods; writes with Save. |
+| `pes13otpe/libertadores.py` | Copa Libertadores databases (`dt04.img` or Data Pack 6.0 `dt0f.img`) with EditBin's methods; saved after stealing. |
 | `pes13otpe/teamio.py` | Export a Football Life team directly in PES 2013 Editor AIo's `.pes13team` zip format (`names.bin`, `squad.bin`, `players/<i>.bin`, `tactics.bin`, `emblem.bin`, `uni/`). |
 | `pes13otpe/kit13.py` | PES 2013 kit texture: regions of the 1024×512 kit.png, UV test kit, 8-bit conversion. |
 | `pes13otpe/gdb13.py` | Kitserver 13 `GDB/faces/map.txt` (comment lines by player id). |
@@ -21,7 +21,7 @@ PES 13: OTPE = PES 6 Stealer + PES 6: OTPE, for PES 2013 PC. Python 3, PySide6, 
 ## Rules
 - **Formats live in [pes-2013-conocimietnos](https://github.com/javierchileno33/pes-2013-conocimietnos)**: every
   new finding goes there (Spanish docs) in the same turn the code starts using it.
-- Never write the EDIT.bin until the user presses Save; the first save keeps `EDIT.bin.bak-<date>`. Write into `.img` files only through `gamefiles.py`, when the game has no kitserver: entries never move, no file changes size, emblem packs are never rebuilt (always with OTPE-backups).
+- STEAL SQUAD saves by itself (the maintainer asked for it); nothing else writes the EDIT.bin without Save; the first save keeps `EDIT.bin.bak-<date>`. Write into `.img` files only through `gamefiles.py`, when the game has no kitserver: entries never move, no file changes size, emblem packs are never rebuilt (always with OTPE-backups).
 - GDB `map.txt`: comment lines out, never delete; keep encoding/BOM; backup `map.txt.bak-<stamp>`.
 - Never copy ids between records: player and team ids stay where they are (kitserver uses them).
 - UI strings and docs of this repo in English. The maintainer writes in Spanish: answer him in Spanish. He does

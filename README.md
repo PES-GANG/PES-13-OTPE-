@@ -9,7 +9,7 @@ author, made compatible with PES 2013:
 - **[PES 6: OTPE](https://github.com/javierchileno33/PES-6-EDITOR-OFF-THE-FIELD-EDITOR)**: kit studio and
   other off-the-pitch assets.
 
-## Features (0.0.12)
+## Features (0.0.13)
 ### Stealer tab — Football Life → EDIT.bin (squad, emblem, kits)
 1. **Open...** your `EDIT.bin` (`Documents\KONAMI\Pro Evolution Soccer 2013\save`, or the patch's folder, e.g. `PesJP`).
 2. **Steal from**: *SP Football Life 2027* (its folder is found by itself), another game folder, or FL Mod Studio's
@@ -19,7 +19,7 @@ author, made compatible with PES 2013:
    *Restore game files...* puts them back). With kitserver: stolen kits go to `GDB\uni\OTPE\<team>` (`pa`, `pb`, `ga`, `gb`) and
    `uni\map.txt` points the team id to them; old face/hair lines of reused player ids are commented out (backups made).
 4. Choose the FL team on the left and the PES 2013 team on the right (same name is selected by itself), check the
-   plan, choose *Steal the emblem* / *Steal the kits*, press **STEAL SQUAD**, then **Save** (the first save keeps `EDIT.bin.bak-<date>`).
+   plan, choose *Steal the emblem* / *Steal the kits*, press **STEAL SQUAD**: it saves by itself (the first save keeps `EDIT.bin.bak-<date>`).
 
 What it does:
 - The starting eleven is chosen for the PES 2013 team's own formation (formation copy 1 of the tactics record).
@@ -36,7 +36,7 @@ What it does:
 
 ### Copa Libertadores and the updated game (0.0.12)
 - The Libertadores teams are listed after the EDIT.bin teams (*[Lib 2012]*, *[Lib 2013]* with Data Pack 6.0).
-  Choose the PES 2013 folder at the top to see them. Their data is in the game's `.img` files; **Save** writes it.
+  Choose the PES 2013 folder at the top to see them. Their data is in the game's `.img` files; it is saved right after stealing.
 - Without kitserver nothing in an `.img` moves or grows: emblems and kits are fitted into their current space.
 - A team renamed in the Libertadores also changes its name copies in the EDIT.bin (that is what the game shows).
   *Restore game files...* restores the `.img` files, not the EDIT.bin (use its `.bak-<date>` copy).

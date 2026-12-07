@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.13
+- **STEAL SQUAD saves by itself**: the EDIT.bin (first save keeps `EDIT.bin.bak-<date>`) and the Libertadores team are
+  written right after stealing. *Save* stays to retry when saving fails (for example with the game open).
+
 ## 0.0.12
 - **Copa Libertadores teams** are now in the PES 2013 team list (they are not in the EDIT.bin): *[Lib 2012]* and
   *[Lib 2013]* with Data Pack 6.0, *[Libertadores]* on 1.00. Squad, players, set-piece takers, name, emblem and kits

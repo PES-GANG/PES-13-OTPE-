@@ -293,8 +293,9 @@ class Main(QMainWindow):
         self.fill_pes()
 
     def save_edit(self):
+        """Writes the Libertadores changes and the EDIT.bin. Returns True when everything was saved."""
         if self.eb is None:
-            return
+            return False
         written = []
         try:
             with Busy(self, "Saving..."):
@@ -302,11 +303,12 @@ class Main(QMainWindow):
                     written += lib.save()
                 self.eb.save()
         except (OSError, ValueError) as e:
-            QMessageBox.critical(self, APP, "Could not save:\n%s" % e)
-            return
+            QMessageBox.critical(self, APP, "Could not save (close the game and press Save):\n%s" % e)
+            return False
         self.dirty = False
         self.status.setText("Saved %s (the first save keeps a copy EDIT.bin.bak-<date>).%s"
                             % (self.eb.path, " Libertadores: %s." % ", ".join(written) if written else ""))
+        return True
 
     def fill_pes(self):
         self.pes_list.clear()
@@ -611,7 +613,8 @@ class Main(QMainWindow):
             if (self.pes_list.item(i).data(Qt.UserRole), self.pes_list.item(i).data(Qt.UserRole + 1)) == (tid, src):
                 self.pes_list.setCurrentRow(i)     # re-plans: now everyone shows as already in the EDIT.bin
         self.report.setPlainText(rep)
-        self.status.setText("Done. Press Save to write the %s." % ("Libertadores team and the EDIT.bin" if lib else "EDIT.bin"))
+        if not self.save_edit():
+            self.status.setText("Stolen, but not saved: close the game and press Save.")
 
     def closeEvent(self, ev):
         if self.dirty and QMessageBox.question(self, APP, "Close without saving the EDIT.bin?") != QMessageBox.Yes:
