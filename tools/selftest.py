@@ -171,6 +171,8 @@ def assets_test(eb):
     check(abs(px[0] - 200) <= 4 and px[3] == 255, "emblem written and read back (slot %d)" % n)
     o = E.N_OFF + team.n_idx * E.N_REC + 1446
     check(eb.data[o] | eb.data[o + 1] << 8 == 0x8000 | n, "team points to its edited emblem")
+    check(int.from_bytes(eb.data[o + 10:o + 14], "little") & E.EMB_FLAG and eb.data[E.EMB_USED + n] == 1,
+          "edited-emblem flag of the team and slot in-use byte set")
     src = Image.new("RGB", (2048, 2048), (20, 40, 160))
     kit = assets.convert(src)
     check(kit.mode == "P" and kit.size == (1024, 512), "PES 2021 kit -> 1024x512 8-bit kit.png")

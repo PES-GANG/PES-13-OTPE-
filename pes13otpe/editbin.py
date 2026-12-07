@@ -25,8 +25,10 @@ LANGS, LANG_LEN = 20, 72
 SLOTS = 32
 FORM_OFF = 1628          # first of the 4 formation copies (the one the game uses)
 FORM_LEN = 196
-EMB_OFF, EMB_W, EMB_N = 5381596, 128, 50   # edited emblems (doc 13)
+EMB_OFF, EMB_W, EMB_N = 5380840, 128, 50   # edited emblems (doc 13; 756 bytes before the old 5,381,596)
 EMB_SIZE = EMB_W * EMB_W * 3
+EMB_USED = EMB_OFF + 51 * EMB_SIZE          # one byte per slot, 1 = in use (set by the game with the emblem)
+EMB_FLAG = 0x200000                         # names record u32 at 1456: the team uses an edited emblem
 NATIONAL_MAX_ID = 99     # team ids 1..99 are national teams (assumption, see docs)
 
 # registered position codes (byte 121 bits 4-7)

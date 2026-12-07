@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.6
+- Stolen emblems now show in the game (they showed the X): learned from an emblem made in the game's editor —
+  the slots start at 5,380,840 (756 bytes earlier), the team gets flag 0x200000 in the u32 at 1456 of its names
+  record, and the slot's in-use byte (after the 51 slots) is set. Slots marked in use by the game are not reused.
+
 ## 0.0.5
 - Stolen kits: the collar (strip x 605-629) takes FL's collar colour instead of a per-channel median of the shirt
   (it came out skin-coloured on striped shirts); the captain armband is painted only where the game samples it

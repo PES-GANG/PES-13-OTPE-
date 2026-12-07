@@ -70,7 +70,7 @@ def set_emblem(eb, team, img):
     if cur & 0x8000 and cur != 0xFFFF and (cur & 0x7FFF) < E.EMB_N and (cur & 0x7FFF) not in used:
         slot = cur & 0x7FFF
     else:
-        free = [n for n in range(E.EMB_N) if n not in used]
+        free = [n for n in range(E.EMB_N) if n not in used and not d[E.EMB_USED + n]]
         if not free:
             raise ValueError("the 50 edited emblem slots of the EDIT.bin are all in use")
         slot = free[0]
@@ -84,6 +84,10 @@ def set_emblem(eb, team, img):
     p = E.EMB_OFF + slot * E.EMB_SIZE
     d[p:p + E.EMB_SIZE] = raw
     d[o], d[o + 1] = (0x8000 | slot) & 255, (0x8000 | slot) >> 8
+    f = o + 10                                       # u32 at 1456
+    v = int.from_bytes(d[f:f + 4], "little") | E.EMB_FLAG
+    d[f:f + 4] = v.to_bytes(4, "little")
+    d[E.EMB_USED + slot] = 1
     return slot
 
 
