@@ -1,0 +1,169 @@
+"""Self-test without game files: encryption against the reference, EDIT.bin fields, and a whole steal."""
+
+import os
+import struct
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from pes13otpe import editbin as E, fl, steal  # noqa: E402
+
+
+# ---- reference algorithm (pes-2013-conocimietnos/tools/pes13crypt.py), slow but plain
+def _s32(x):
+    x &= 0xFFFFFFFF
+    return x - (1 << 32) if x & 0x80000000 else x
+
+
+def ref_xor(b, start, end, key):
+    key = _s32(key)
+    for i in range(start, end):
+        b[i] ^= (key >> ((key >> 16) & 15)) & 0xFF
+        key = _s32(key * 1103515245 + 12345)
+
+
+def ref_crc16(b, off, n):
+    t = []
+    for i in range(256):
+        c = i << 8
+        for _ in range(8):
+            c = ((c << 1) ^ 0x1021) & 0xFFFF if c & 0x8000 else (c << 1) & 0xFFFF
+        t.append(c)
+    c = 0
+    for i in range(off, off + n):
+        c = ((c << 8) ^ t[((c >> 8) ^ b[i]) & 0xFF]) & 0xFFFF
+    return (~c) & 0xFFFF
+
+
+def check(cond, msg):
+    if not cond:
+        raise SystemExit("FAIL: " + msg)
+    print("ok  " + msg)
+
+
+def crypt_tests():
+    import random
+    rnd = random.Random(5)
+    b = bytearray(rnd.getrandbits(8) for _ in range(20000))
+    for key in (0, 1, 0x1234, 0xFFFF, 0xBEEF):
+        x, y = bytearray(b), bytearray(b)
+        ref_xor(x, 4, len(x), key)
+        E._xor(y, 4, len(y), key)
+        check(x == y, "key stream = reference (key %#x)" % key)
+    check(E.crc16(b, 3, 5000) == ref_crc16(b, 3, 5000), "crc16 = reference")
+
+
+def build_edit():
+    d = bytearray(E.SIZE)
+    d[:4] = E.MAGIC
+    struct.pack_into("<HHI", d, 776, 1, 0x106, len(d) - 808)
+    for i in range(300):
+        pid = 1000 + i
+        a = E.P_OFF + i * E.P_REC
+        struct.pack_into("<I", d, a, pid)
+        struct.pack_into("<I", d, a + 112, pid)
+        E.put_str(d, a + 50, 46, "OLD PLAYER %d" % i)
+        for k in range(26):
+            d[a + 122 + k] = 40 + (i % 30)
+    teams = [(47, "CHILE"), (101, "OLD CLUB"), (102, "OTHER CLUB")]
+    for i, (tid, name) in enumerate(teams):
+        o = E.N_OFF + i * E.N_REC
+        for k in range(E.LANGS):
+            E.put_str(d, o + k * 72, 72, name)
+        struct.pack_into("<H", d, o + 1444, tid)
+        struct.pack_into("<I", d, E.S_OFF + i * E.S_REC, tid)
+        struct.pack_into("<H", d, E.T_OFF + i * E.T_REC, tid)
+        d[E.T_OFF + i * E.T_REC + E.FORM_OFF + 24:E.T_OFF + i * E.T_REC + E.FORM_OFF + 35] = bytes(
+            [0, 9, 3, 3, 8, 21, 17, 19, 23, 22, 38])
+        ids = [1000 + i * 30 + k for k in range(25)]
+        struct.pack_into("<32I", d, E.S_OFF + i * E.S_REC + 4, *(ids + [0] * 7))
+        d[E.S_OFF + i * E.S_REC + 132:E.S_OFF + i * E.S_REC + 157] = bytes(range(1, 26))
+    # Chile's players are Chilean (nationality 30); one of them is "Alexis Sanchez" aged 37
+    eb = E.EditBin(data=bytes(d))
+    for k in range(25):
+        eb.set(1000 + k, "nationality", 30)
+    eb.set_player_name(1040, "Alexis Sanchez")      # plays for OTHER CLUB? no: 1040 is in OLD CLUB (1030..1054)
+    eb.set(1040, "age", 37 - 15)
+    eb.set(1040, "nationality", 30)
+    eb.set(1040, "reg_pos", 10)
+    return eb
+
+
+class FakeDB:
+    pass
+
+
+def fl_player(pid, name, pos, age, nation=10, abil=75):
+    p = object.__new__(fl.FLPlayer)
+    p.id, p.names = pid, [name, name.split()[-1].upper(), "", name]
+    p.reg_pos, p.height, p.weight, p.age, p.nation = pos, 178, 75, age, nation
+    p.foot, p.weak_use, p.weak_acc, p.form, p.injury, p.style = 0, 1, 1, 4, 1, 0
+    p.pos_rating = [2 if i == pos else 0 for i in range(13)]
+    p.abil = [abil] * 25
+    p.skill = [False] * len(fl.SKILL)
+    p._ovr = None
+    return p
+
+
+def steal_test(eb):
+    db = FakeDB()
+    db.players = {}
+    db.countries = {10: ["Chile", "Chile", "Chile"]}
+    team = fl.FLTeam(9, "Universidad de Chile")
+    pos = [0, 1, 1, 2, 3, 4, 5, 6, 7, 11, 12, 0, 1, 5, 12]
+    for k, ps in enumerate(pos):
+        name = "Alexis Sanchez" if k == 10 else "New Player%c" % (65 + k)
+        p = fl_player(500 + k, name, ps, 37 if k == 10 else 20 + k)
+        if k == 10:
+            p.skill[fl.SKILL.index("Captaincy")] = True
+        db.players[p.id] = p
+        team.squad.append((k, k + 1, p.id))
+    nat = steal.Nations(eb, db)
+    check(nat.get(10) == 30, "nationality learned from the national team (Chile -> 30)")
+    target = eb.teams[102]
+    t0 = time.time()
+    pl = steal.plan(eb, target, db, team, keep=True, nations=nat)
+    check(any(e.match_id == 1040 for e in pl.entries), "existing player matched by name (Alexis Sanchez)")
+    check(pl.entries[0].p.reg_pos == 0, "goalkeeper in slot 0")
+    pl.rename = True
+    rep = steal.apply(eb, nat, pl)
+    print(rep)
+    sq = [p for p, _ in eb.squad(target) if p]
+    check(len(sq) == 15, "15 players in the squad")
+    check(1040 in sq and 1040 not in [p for p, _ in eb.squad(eb.teams[101])], "matched player left his old club")
+    new = [e.new_id for e in pl.entries if e.match_id < 0]
+    check(all(eb.get(p, "nationality") == 30 for p in new), "new players got nationality 30")
+    check(eb.player_name(new[0]).startswith("New Player"), "new player renamed")
+    check(eb.teams[102].name() == "Universidad de Chile", "team renamed")
+    cap = eb.takers(target)[6]
+    check(sq[cap] == 1040, "captain = player with Captaincy")
+    check(eb.flag(sq[0], E.POS_BYTE[0], 7) == 1, "GK position flag set")
+    print("plan+apply %.2fs" % (time.time() - t0))
+
+
+def save_test(eb):
+    fd, path = tempfile.mkstemp(suffix=".bin")
+    os.close(fd)
+    t0 = time.time()
+    eb.save(path)
+    raw = open(path, "rb").read()
+    check(raw[:4] == E.MAGIC and raw[776:780] != eb.data[776:780], "saved file is encrypted")
+    back = E.EditBin(path)
+    check(back.data[808:] == eb.data[808:], "save -> load gives the same data")
+    check(E.encrypt(back.data) == raw, "encrypt(decrypt(x)) == x")
+    print("save+load %.2fs" % (time.time() - t0))
+    os.remove(path)
+    for f in os.listdir(os.path.dirname(path)):
+        if f.startswith(os.path.basename(path) + ".bak-"):
+            os.remove(os.path.join(os.path.dirname(path), f))
+
+
+if __name__ == "__main__":
+    crypt_tests()
+    eb = build_edit()
+    check(len(eb.squad_teams()) == 3, "3 teams with squads")
+    steal_test(eb)
+    save_test(eb)
+    print("ALL OK")

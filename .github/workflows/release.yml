@@ -1,0 +1,72 @@
+# Builds PES13.OTPE.<version>.exe on Windows and publishes it as a GitHub release.
+# Runs on every push to main; it only builds when the version in pes13otpe/__init__.py
+# has no release yet (so: bump the version, push, and the release appears by itself).
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "ver=$(python -c 'import pes13otpe; print(pes13otpe.__version__)')" >> "$GITHUB_OUTPUT"
+
+      - name: Already released?
+        id: chk
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${{ steps.v.outputs.ver }}" > /dev/null 2>&1; then
+            echo "exists=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install
+        if: steps.chk.outputs.exists == '0'
+        run: pip install -r requirements.txt "pyinstaller>=6.0,<7"
+
+      - name: Self-test (no game files needed)
+        if: steps.chk.outputs.exists == '0'
+        run: python tools/selftest.py
+
+      - name: Version resource
+        if: steps.chk.outputs.exists == '0'
+        run: python tools/version_info.py version_info.txt
+
+      - name: Build exe
+        if: steps.chk.outputs.exists == '0'
+        run: >
+          pyinstaller --noconfirm --onefile --windowed
+          --name "PES13.OTPE.${{ steps.v.outputs.ver }}"
+          --icon pes13otpe/icon.ico
+          --version-file version_info.txt
+          --add-data "pes13otpe/icon.png;pes13otpe"
+          run_otpe13.py
+
+      - name: Release
+        if: steps.chk.outputs.exists == '0'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python tools/notes.py "${{ steps.v.outputs.ver }}" > notes.md
+          python -c "import glob,hashlib; f=glob.glob('dist/*.exe')[0]; print('SHA-256: ' + hashlib.sha256(open(f,'rb').read()).hexdigest())" >> notes.md
+          gh release create "v${{ steps.v.outputs.ver }}" "dist/PES13.OTPE.${{ steps.v.outputs.ver }}.exe" \
+            --title "PES 13 OTPE ${{ steps.v.outputs.ver }}" --notes-file notes.md

@@ -1,0 +1,2 @@
+# several agents add CHANGELOG sections in parallel: keep both sides
+CHANGELOG.md merge=union
