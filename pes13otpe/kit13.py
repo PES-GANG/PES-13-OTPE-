@@ -10,11 +10,11 @@ W, H = 1024, 512
 
 # region -> (box, colour of the UV test kit, note)
 REGIONS = {
-    "torso":  ((0, 0, 605, 275), (200, 40, 40), "shirt body, one wrap (confirmed in the game): x grows from the player's "
+    "torso":  ((0, 0, 605, 275), (200, 40, 40), "shirt body, one wrap (confirmed in the game, back centre too): x grows from the player's "
                                                 "RIGHT side (x=29) across the FRONT (centre x=195) to the LEFT side "
                                                 "(x=357), then the BACK (centre x~493) back to x=29; collar at y=0, hem y=274"),
-    "armband": ((0, 0, 85, 100), (255, 140, 0), "captain armband (confirmed: drawn from this box on the left arm; the "
-                                                "game's Barcelona has the senyera here). Inside the torso's unused "
+    "armband": ((0, 0, 85, 100), (255, 140, 0), "captain armband (confirmed twice in the game: drawn from this box on "
+                                                "the left arm; the game's Barcelona has the senyera here). Inside the torso's unused "
                                                 "armhole corner"),
     "armband2": ((300, 0, 385, 100), (255, 200, 0), "? second armband box (long sleeves?)"),
     "trim":   ((605, 0, 629, 286), (230, 150, 30), "? narrow strip next to the torso (collar band?)"),
@@ -23,8 +23,8 @@ REGIONS = {
                                                      "x 629-863 = ? forearm of long sleeves (cuff at x 629)"),
     "shorts": ((0, 275, 605, 512), (40, 160, 70), "same wrap as the torso (confirmed: right side x~29, front x=195, left "
                                                   "x~357); waistband y 286-301, hem y=498; transparent leg slits"),
-    "socks":  ((629, 373, 1024, 512), (150, 60, 170), "two socks side by side (~197 px each): x 829-1024 = LEFT sock "
-                                                      "(seen in the game), x 629-829 = ? right sock; top y 373-400"),
+    "socks":  ((629, 373, 1024, 512), (150, 60, 170), "two socks side by side (~197 px each), confirmed: x 629-829 "
+                                                      "RIGHT sock, x 829-1024 LEFT sock; top y 373-400"),
 }
 
 FRONT_CENTRE_X, BACK_CENTRE_X = 195, 493

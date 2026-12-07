@@ -2,7 +2,7 @@
 
 ## 0.0.3
 - Kit map checked in the game with the UV test kit: torso/shorts wrap and sides, sleeves (x along the arm,
-  right sleeve y 0-184, left y 184-372), left sock, and the **captain armband** box (x 0-85, y 0-100).
+  right sleeve y 0-184, left y 184-372), back centre, both socks, and the **captain armband** box (x 0-85, y 0-100).
 - UV test kit v2: armband boxes in orange/yellow.
 
 ## 0.0.2
