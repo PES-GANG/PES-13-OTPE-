@@ -19,8 +19,9 @@ REGIONS = {
     "armband2": ((300, 0, 385, 100), (255, 200, 0), "? second armband box (long sleeves?)"),
     "trim":   ((605, 0, 629, 286), (230, 150, 30), "? narrow strip next to the torso (collar band?)"),
     "sleeves": ((629, 0, 1024, 373), (40, 90, 200), "x = along the arm, y = around it (confirmed). y 0-184 RIGHT sleeve, "
-                                                     "y 184-372 LEFT sleeve. Short sleeve ~x 863-1024 (cuff at x 1024); "
-                                                     "x 629-863 = ? forearm of long sleeves (cuff at x 629)"),
+                                                     "y 184-372 LEFT sleeve. Shoulder at x~1024, wrist at x=629 (long "
+                                                     "sleeves use all of it, seen in the edit menu); short sleeves use the "
+                                                     "shoulder part ~x 863-1024"),
     "shorts": ((0, 275, 605, 512), (40, 160, 70), "same wrap as the torso (confirmed: right side x~29, front x=195, left "
                                                   "x~357); waistband y 286-301, hem y=498; transparent leg slits"),
     "socks":  ((629, 373, 1024, 512), (150, 60, 170), "two socks side by side (~197 px each), confirmed: x 629-829 "
