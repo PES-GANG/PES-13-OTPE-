@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.17
+- **League stealer**: *Steal whole league...* in the Stealer tab steals every club of a Football Life league into the
+  PES 2013 / Libertadores teams you choose (squads, names, emblems, kits), with a progress bar; the choices are
+  remembered per league.
+
 ## 0.0.16
 - **Fixed: kits of Libertadores teams did not load from the game files** (CD Palestino: "no kit of its own"). The
   empty entry the EDIT.bin has for the same team id was read instead of the Libertadores one.

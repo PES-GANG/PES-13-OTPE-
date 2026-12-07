@@ -226,7 +226,8 @@ class Nations:
 
 # ------------------------------------------------------------------ plan
 
-def plan(eb, team, db, fl_team, keep=True, nations=None):
+def plan(eb, team, db, fl_team, keep=True, nations=None, reserved=()):
+    """reserved: players another team of a league claims: neither matched nor their record reused."""
     pl = Plan()
     pl.team, pl.fl_team, pl.keep = team, fl_team, keep
     pl.size = 23 if team.national() else E.SLOTS
@@ -264,9 +265,9 @@ def plan(eb, team, db, fl_team, keep=True, nations=None):
             e.number = next(w for w in range(1, 100) if w not in taken)
             taken.add(e.number)
     if keep:
-        match(eb, pl, db, nations)
+        match(eb, pl, db, nations, reserved)
     needed = sum(1 for e in pl.entries if e.match_id < 0)
-    pl.ids = allocate(eb, pl, needed)
+    pl.ids = allocate(eb, pl, needed, reserved)
     pl.missing = needed - len(pl.ids)
     it = iter(pl.ids)
     for e in pl.entries:
@@ -275,13 +276,13 @@ def plan(eb, team, db, fl_team, keep=True, nations=None):
     return pl
 
 
-def allocate(eb, pl, needed):
+def allocate(eb, pl, needed, reserved=()):
     """Records for new players: the team's own leavers that play nowhere else, then free agents
     (in no squad): copies of a squad player first, then the weakest."""
     if needed <= 0:
         return []
     ref = eb.referenced()
-    kept = {e.match_id for e in pl.entries if e.match_id >= 0}
+    kept = {e.match_id for e in pl.entries if e.match_id >= 0} | set(reserved)
     out = []
     for pid, _ in eb.squad(pl.team):
         if len(out) >= needed:
@@ -353,12 +354,12 @@ def _name_index(eb):
     return by_name, by_surname, names, clubbed
 
 
-def match(eb, pl, db, nations=None):
+def match(eb, pl, db, nations=None, reserved=()):
     by_name, by_surname, names, clubbed = _name_index(eb)
     own = [(p, n) for p, n in eb.squad(pl.team) if p in eb.pidx]
     mine = {p for p, _ in own}
     own_number = dict(own)
-    given = set()
+    given = set(reserved)
 
     def page(pid):
         return eb.get(pid, "age") + 15

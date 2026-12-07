@@ -9,7 +9,7 @@ author, made compatible with PES 2013:
 - **[PES 6: OTPE](https://github.com/javierchileno33/PES-6-EDITOR-OFF-THE-FIELD-EDITOR)**: kit studio and
   other off-the-pitch assets.
 
-## Features (0.0.16)
+## Features (0.0.17)
 ### Stealer tab — Football Life → EDIT.bin (squad, emblem, kits)
 1. **Open...** your `EDIT.bin` (`Documents\KONAMI\Pro Evolution Soccer 2013\save`, or the patch's folder, e.g. `PesJP`).
 2. **Steal from**: *SP Football Life 2027* (its folder is found by itself), another game folder, or FL Mod Studio's
@@ -34,6 +34,10 @@ What it does:
 - PES 2013's nationality list is not documented, so it is **learned from the EDIT.bin** (national team squads and
   players with the same name in both games).
 
+**Steal whole league** (button under the Football Life list): pick an FL league and which PES 2013 team each club
+replaces; only sure name matches are filled in. Players claimed by one club of the league are not taken or reused by
+another. The EDIT.bin is saved at the end; a team that fails is left as it was.
+
 ### Copa Libertadores and the updated game (0.0.12)
 - The Libertadores teams are listed after the EDIT.bin teams (*[Lib 2012]*, *[Lib 2013]* with Data Pack 6.0).
   Choose the PES 2013 folder at the top to see them. Their data is in the game's `.img` files; it is saved right after stealing.
@@ -53,7 +57,7 @@ each texture spot lands.
 
 ### Roadmap
 - **Faces**: PES 2013 face/hair `.bin` for kitserver `fserv`.
-- FL's option file (`EDIT00000000`, edited players), whole league at once, `.pes13team` export for PES-13-EDITOR.
+- FL's option file (`EDIT00000000`, edited players), `.pes13team` export for PES-13-EDITOR.
 
 ## Run from source
 ```powershell

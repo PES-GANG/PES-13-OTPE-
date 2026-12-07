@@ -7,6 +7,7 @@ PES 13: OTPE = PES 6 Stealer + PES 6: OTPE, for PES 2013 PC. Python 3, PySide6, 
 |---|---|
 | `pes13otpe/editbin.py` | PES 2013 EDIT.bin: encryption (numpy LCG, CRC16/CRC32), players (228 B), team names, squads, tactics (formation roles, takers). |
 | `pes13otpe/steal.py` | FL team -> PES 2013 team: plan (XI for the formation, numbers, matching), records for new players, conversion, apply. `Nations` learns the nationality numbers. |
+| `pes13otpe/league.py`, `league_dialog.py` | League stealer: team matching, players claimed per club, window. `gui.Main.steal_one` is shared with the single-team steal. |
 | `pes13otpe/assets.py` | Stealer assets: FL emblem -> EDIT.bin edited emblem; FL kit (PES 2021 layout) -> PES 2013 kit.png (mapping in `T`) and install in GDB\\uni. |
 | `pes13otpe/afs.py` | .img (AFS) entries, containers (byte-exact rebuild), WE00 textures, afs2fs roots/files; emblem packs (dt04 #77, dt0f #2739). |
 | `pes13otpe/gamefiles.py` | Without kitserver: emblem/kits in place in dt04 / dt0c / dt0f (never rebuilt; OTPE-backups + restore). |

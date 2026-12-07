@@ -426,6 +426,44 @@ def kitmaker_test():
         check(view.shape == (300, 200, 3) and len(set(map(tuple, view[::7, ::7].reshape(-1, 3)))) > 2, "3D preview")
 
 
+def league_test():
+    from pes13otpe import league
+
+    def team(tid, name):
+        return fl.FLTeam(tid, name)
+
+    names = [(1, "JUVENTUS F.C."), (2, "INTER"), (3, "A.C. MILAN"), (4, "Universidad Católica"),
+             (5, "CD Palestino"), (6, "Audax Italiano")]
+    got = league.match_teams([team(10, "Juventus"), team(11, "Inter Milan"), team(12, "Universidad de Chile"),
+                              team(13, "Palestino"), team(14, "AC Milan")], names)
+    check(got == {10: 1, 13: 5, 14: 3}, "only sure team matches: %s" % got)
+
+    eb = build_edit()
+    db = FakeDB()
+    db.countries = {10: ["Chile"] * 3}
+    db.players = {}
+    teams = []
+    for t in range(2):
+        club = team(90 + t, "League Club %d" % t)
+        for k in range(14):
+            pid = 700 + t * 20 + k
+            name = "Alexis Sanchez" if k == 10 else "Club%d Player%c" % (t, 65 + k)
+            db.players[pid] = fl_player(pid, name, [0, 1, 1, 2, 3, 4, 5, 6, 7, 11, 12, 0, 1, 5][k],
+                                        37 if k == 10 else 20 + k)
+            club.squad.append((k, k + 1, pid))
+        teams.append(club)
+    nat = steal.Nations(eb, db)
+    pairs = [(eb, eb.teams[101], teams[0]), (eb, eb.teams[102], teams[1])]
+    claimed = league.claims(db, pairs, nat, True)
+    check(1040 in claimed[0] and 1040 not in claimed[1], "a player is claimed by one club of the league only")
+    for i, (target, club, flt) in enumerate(pairs):
+        pl = steal.plan(target, club, db, flt, nations=nat, reserved=league.reserved_for(pairs, claimed, i))
+        check(i == 0 or all(e.match_id != 1040 and e.new_id != 1040 for e in pl.entries), "reserved player untouched")
+        steal.apply(target, nat, pl)
+    a, b = ({p for p, _ in eb.squad(eb.teams[t]) if p} for t in (101, 102))
+    check(1040 in a and not a & b and len(a) == len(b) == 14, "two clubs stolen without sharing players")
+
+
 if __name__ == "__main__":
     crypt_tests()
     eb = build_edit()
@@ -442,4 +480,5 @@ if __name__ == "__main__":
     k = kit13.uv_test_kit()
     check(k.mode == "P" and k.size == (1024, 512), "UV test kit is 1024x512 8-bit")
     kitmaker_test()
+    league_test()
     print("ALL OK")
