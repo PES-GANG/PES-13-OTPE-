@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.7
+- Stolen emblems go by default **into the game's emblem pack** (dt04.img #77, and the patch's dt0f.img #2739 when it
+  has one) through afs2fs, as `emblem_8080_<team id>_r` (128x128 8-bit like the game's): no 50-slot limit, and the
+  team keeps pointing to its own id (an edited-emblem pointer and its flag are removed). The afs2fs file found in the
+  kitserver's img.dir is updated (backup in kitserver\editor-backups\dt04.img); without one, the game's entry is the
+  base. Rebuilding the game's dt04.img #76/#77 gives the same bytes. "As an edited emblem of the EDIT.bin" stays as an option.
+
 ## 0.0.6
 - Stolen emblems now show in the game (they showed the X): learned from an emblem made in the game's editor —
   the slots start at 5,380,840 (756 bytes earlier), the team gets flag 0x200000 in the u32 at 1456 of its names

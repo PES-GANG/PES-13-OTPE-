@@ -91,6 +91,24 @@ def set_emblem(eb, team, img):
     return slot
 
 
+def use_game_emblem(eb, team):
+    """The team shows its own emblem of the game's pack again: 1446 = its id, flag 0x200000 off, and its edited slot
+    marked free when no other team uses it."""
+    d = eb.data
+    o = E.N_OFF + team.n_idx * E.N_REC + 1446
+    cur = d[o] | d[o + 1] << 8
+    d[o], d[o + 1] = team.id & 255, team.id >> 8
+    f = o + 10
+    v = int.from_bytes(d[f:f + 4], "little") & ~E.EMB_FLAG
+    d[f:f + 4] = v.to_bytes(4, "little")
+    if cur & 0x8000 and cur != 0xFFFF and (cur & 0x7FFF) < E.EMB_N:
+        n = cur & 0x7FFF
+        others = [t for t in eb.teams.values() if t.id != team.id and
+                  (d[E.N_OFF + t.n_idx * E.N_REC + 1446] | d[E.N_OFF + t.n_idx * E.N_REC + 1447] << 8) == cur]
+        if not others:
+            d[E.EMB_USED + n] = 0
+
+
 def get_emblem(eb, slot):
     p = E.EMB_OFF + slot * E.EMB_SIZE
     b = np.frombuffer(bytes(eb.data[p:p + E.EMB_SIZE]), dtype=np.uint8).reshape(E.EMB_W, E.EMB_W, 3).astype(np.uint32)

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from . import __version__, assets, editbin as E, fl, flkits, kit13, steal
+from . import __version__, afs, assets, editbin as E, fl, flkits, kit13, steal
 
 APP = "PES 13: OTPE"
 
@@ -188,7 +188,9 @@ class Main(QMainWindow):
         self.rename = QCheckBox("Rename the PES 2013 team")
         for c in (self.keep, self.stats, self.rename):
             c.toggled.connect(self.make_plan)
-        self.do_emblem = QCheckBox("Steal the emblem (EDIT.bin)")
+        self.do_emblem = QCheckBox("Steal the emblem")
+        self.emblem_where = QComboBox()
+        self.emblem_where.addItems(["in the game's emblem pack (afs2fs)", "as an edited emblem of the EDIT.bin"])
         self.do_kits = QCheckBox("Steal the kits (GDB\\uni)")
         self.do_emblem.setChecked(True)
         self.do_kits.setChecked(True)
@@ -212,8 +214,9 @@ class Main(QMainWindow):
         col1, col2 = QVBoxLayout(), QVBoxLayout()
         for c in (self.keep, self.stats, self.rename):
             col1.addWidget(c)
-        for c in (self.do_emblem, self.do_kits):
-            col2.addWidget(c)
+        col2.addWidget(self.do_emblem)
+        col2.addWidget(self.emblem_where)
+        col2.addWidget(self.do_kits)
         opts.addLayout(col1)
         opts.addLayout(col2)
         opts.addStretch(1)
@@ -424,7 +427,14 @@ class Main(QMainWindow):
                     img = assets.emblem_image(files, self.plan.fl_team.id)
                     if img is None:
                         extra.append("  Emblem: FL has none for this team.")
+                    elif self.emblem_where.currentIndex() == 0 and afs.kitserver_dir(gdb):
+                        where = afs.write_emblem(gdb, self.plan.team.id, img)
+                        assets.use_game_emblem(self.eb, self.plan.team)
+                        extra.append("  Emblem: game emblem pack, %s (the team uses its own emblem id %d)."
+                                     % ("; ".join(where), self.plan.team.id))
                     else:
+                        if self.emblem_where.currentIndex() == 0:
+                            extra.append("  Emblem: kitserver not found (choose the GDB folder): written in the EDIT.bin.")
                         n = assets.set_emblem(self.eb, self.plan.team, img)
                         extra.append("  Emblem: edited emblem %d of the EDIT.bin." % n)
                 except (OSError, ValueError) as e:

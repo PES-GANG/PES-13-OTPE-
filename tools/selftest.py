@@ -200,6 +200,20 @@ def assets_test(eb):
     check('#101, "X"' in m and '101, "OTPE\\Universidad de Chile"' in m, "map.txt: old line commented, new line added")
 
 
+def pack_test():
+    from PIL import Image
+    from pes13otpe import afs
+    c = afs.Container(afs.Container.__new__(afs.Container).build() if False else
+                      b"".join([b"\2\0\0\0\x08\0\0\0", b"\0" * 24]))
+    c.items = [["emblem_8080_0001_r", afs.pack_item(afs.we00_8bit(Image.new("RGBA", (64, 64), (9, 9, 9, 255))))],
+               [None, b""]]
+    body = c.build()
+    c2 = afs.Container(body)
+    check(c2.build() == body and c2.find("emblem_8080_0001_r"), "emblem pack container rebuilds byte-exact")
+    im = afs.we00_image(afs.item_texture(c2.find("emblem_8080_0001_r")[1]))
+    check(im.size == (128, 128) and im.getpixel((64, 64))[:3] == (9, 9, 9), "WE00 8-bit emblem written and read")
+
+
 if __name__ == "__main__":
     crypt_tests()
     eb = build_edit()
@@ -207,6 +221,7 @@ if __name__ == "__main__":
     steal_test(eb)
     save_test(eb)
     assets_test(eb)
+    pack_test()
     from pes13otpe import kit13
     k = kit13.uv_test_kit()
     check(k.mode == "P" and k.size == (1024, 512), "UV test kit is 1024x512 8-bit")
