@@ -10,6 +10,7 @@ PES 13: OTPE = PES 6 Stealer + PES 6: OTPE, for PES 2013 PC. Python 3, PySide6, 
 | `pes13otpe/assets.py` | Stealer assets: FL emblem -> EDIT.bin edited emblem; FL kit (PES 2021 layout) -> PES 2013 kit.png (mapping in `T`) and install in GDB\\uni. |
 | `pes13otpe/afs.py` | .img (AFS) entries, containers (byte-exact rebuild), WE00 textures, afs2fs roots/files; emblem packs (dt04 #77, dt0f #2739). |
 | `pes13otpe/gamefiles.py` | Without kitserver: emblem/kits straight into img\\dt04.img / dt0c.img (CRI ADXF sector-safe in-place or sequential rebuild; OTPE-backups + restore). |
+| `pes13otpe/teamio.py` | Export a Football Life team directly in PES 2013 Editor AIo's `.pes13team` zip format (`names.bin`, `squad.bin`, `players/<i>.bin`, `tactics.bin`, `emblem.bin`, `uni/`). |
 | `pes13otpe/kit13.py` | PES 2013 kit texture: regions of the 1024×512 kit.png, UV test kit, 8-bit conversion. |
 | `pes13otpe/gdb13.py` | Kitserver 13 `GDB/faces/map.txt` (comment lines by player id). |
 | `pes13otpe/fl.py`, `fledit.py`, `cpk.py`, `ftex.py`, `flkits.py` | Football Life readers, copied from PES 6 Stealer (`flkits.py` = its `kits.py` without the PES 6 parts). Keep them in sync with the Stealer. |

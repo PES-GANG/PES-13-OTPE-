@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from . import __version__, afs, assets, gamefiles, editbin as E, fl, flkits, kit13, steal
+from . import __version__, afs, assets, gamefiles, editbin as E, fl, flkits, kit13, steal, teamio
 
 APP = "PES 13: OTPE"
 
@@ -204,6 +204,9 @@ class Main(QMainWindow):
         b_steal.setStyleSheet("QPushButton{background:#c62828;color:white;border-radius:8px;padding:8px 24px}"
                               "QPushButton:hover{background:#e53935}")
         b_steal.clicked.connect(self.do_steal)
+        b_extract = QPushButton("Extract team (.pes13team)...")
+        b_extract.setToolTip("Exports the selected Football Life team in PES 2013 Editor AIo format (.pes13team)")
+        b_extract.clicked.connect(self.do_extract)
         b_restore = QPushButton("Restore game files...")
         b_restore.setToolTip("Puts back every emblem/kit entry of img\\*.img changed without kitserver (OTPE-backups)")
         b_restore.clicked.connect(self.restore_game)
@@ -223,7 +226,10 @@ class Main(QMainWindow):
         opts.addLayout(col1)
         opts.addLayout(col2)
         opts.addStretch(1)
-        opts.addWidget(b_restore)
+        btns = QVBoxLayout()
+        btns.addWidget(b_extract)
+        btns.addWidget(b_restore)
+        opts.addLayout(btns)
         opts.addWidget(b_steal)
         mv.addLayout(opts)
         mv.addWidget(self.report)
@@ -452,6 +458,45 @@ class Main(QMainWindow):
             QMessageBox.critical(self, APP, "Could not restore:\n%s" % e)
             return
         self.status.setText("%d entries of the game's files restored." % n)
+
+    def do_extract(self):
+        it = self.fl_list.currentItem()
+        if it is None or self.db is None:
+            QMessageBox.information(self, APP, "Choose a Football Life team first.")
+            return
+        flt = self.db.teams.get(it.data(Qt.UserRole))
+        if flt is None:
+            return
+        default_dir = self.settings.get("extract_dir") or os.path.expanduser("~")
+        default_path = os.path.join(default_dir, flkits.safe(flt.name) + ".pes13team")
+        dest, _ = QFileDialog.getSaveFileName(self, "Extract team (PES 2013 Editor format)", default_path,
+                                              "PES 2013 Team (*.pes13team);;All files (*)")
+        if not dest:
+            return
+        if not dest.lower().endswith(".pes13team"):
+            dest += ".pes13team"
+        self.settings["extract_dir"] = os.path.dirname(dest)
+        save_settings(self.settings)
+        _, team = self.chosen()
+        if self.eb is not None and self.nations is None:
+            with Busy(self, "Learning the EDIT.bin's nationalities..."):
+                self.nations = steal.Nations(self.eb, self.db)
+        place = self.gdb_field.text() or None
+        ks = afs.kitserver_dir(place or "") if place else None
+        gdb = os.path.join(ks, "GDB") if ks else None
+        files = self.fl_game_files() if (self.do_emblem.isChecked() or self.do_kits.isChecked()) else None
+        try:
+            with Busy(self, "Extracting %s..." % flt.name):
+                rep = teamio.extract_team(
+                    flt, self.db, dest, eb=self.eb, team=team, nations=self.nations, files=files, gdb=gdb,
+                    keep=self.keep.isChecked(), stats=self.stats.isChecked(),
+                    include_emblem=self.do_emblem.isChecked(), include_kits=self.do_kits.isChecked(),
+                )
+        except (OSError, ValueError) as e:
+            QMessageBox.critical(self, APP, "Could not extract team:\n%s" % e)
+            return
+        self.report.setPlainText(rep)
+        self.status.setText("Extracted %s." % dest)
 
     def do_steal(self):
         if self.plan is None:

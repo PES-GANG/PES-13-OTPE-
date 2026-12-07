@@ -56,6 +56,17 @@ def emblem_image(files, fl_team_id):
     return Image.open(io.BytesIO(b)).convert("RGBA")
 
 
+def encode_emblem(img):
+    """RGBA image -> 49,152 bytes (128x128, 6-bit RGBA packed big-endian) for EDIT.bin / .pes13team emblem.bin."""
+    im = img.convert("RGBA")
+    im.thumbnail((E.EMB_W, E.EMB_W), Image.LANCZOS)
+    canvas = Image.new("RGBA", (E.EMB_W, E.EMB_W), (0, 0, 0, 0))
+    canvas.paste(im, ((E.EMB_W - im.width) // 2, (E.EMB_W - im.height) // 2), im)
+    a = np.asarray(canvas, dtype=np.uint32) >> 2
+    v = (a[..., 0] << 18) | (a[..., 1] << 12) | (a[..., 2] << 6) | a[..., 3]
+    return np.stack([(v >> 16) & 255, (v >> 8) & 255, v & 255], axis=-1).astype(np.uint8).tobytes()
+
+
 def set_emblem(eb, team, img):
     """Writes img as an edited emblem and points the team to it. Returns the slot."""
     d = eb.data
@@ -74,13 +85,7 @@ def set_emblem(eb, team, img):
         if not free:
             raise ValueError("the 50 edited emblem slots of the EDIT.bin are all in use")
         slot = free[0]
-    im = img.convert("RGBA")
-    im.thumbnail((E.EMB_W, E.EMB_W), Image.LANCZOS)
-    canvas = Image.new("RGBA", (E.EMB_W, E.EMB_W), (0, 0, 0, 0))
-    canvas.paste(im, ((E.EMB_W - im.width) // 2, (E.EMB_W - im.height) // 2), im)
-    a = np.asarray(canvas, dtype=np.uint32) >> 2
-    v = (a[..., 0] << 18) | (a[..., 1] << 12) | (a[..., 2] << 6) | a[..., 3]
-    raw = np.stack([(v >> 16) & 255, (v >> 8) & 255, v & 255], axis=-1).astype(np.uint8).tobytes()
+    raw = encode_emblem(img)
     p = E.EMB_OFF + slot * E.EMB_SIZE
     d[p:p + E.EMB_SIZE] = raw
     d[o], d[o + 1] = (0x8000 | slot) & 255, (0x8000 | slot) >> 8

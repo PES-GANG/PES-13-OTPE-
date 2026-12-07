@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.11
+- **Extract team (`.pes13team`)**: added an **Extract team (.pes13team)...** button in the Stealer tab that exports
+  the selected Football Life team directly in PES 2013 Editor AIo's `.pes13team` format (`info.txt`, `names.bin`,
+  `squad.bin`, `players/<i>.bin`, optional `tactics.bin`, `emblem.bin`, and converted `uni/` kits) so it can be
+  imported into any `EDIT.bin` from PES 2013 Editor AIo (`Teams > Import team...`). Works with or without an `EDIT.bin`
+  open.
+
 ## 0.0.10
 - **Fixed crash on startup when editing `.img` files without kitserver**: PES 2013's CRI ADXF reader computes every AFS
   entry's offset by summing `ceil(size / 2048)` from entry 0 instead of reading the per-entry offsets. Writing a smaller

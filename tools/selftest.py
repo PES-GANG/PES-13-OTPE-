@@ -252,6 +252,64 @@ def gamefiles_test():
     check(gamefiles.restore_all(g) == 2 and open(p, "rb").read() == bytes(f), "game files restored byte-exact")
 
 
+def extract_team_test(eb):
+    import io
+    import zipfile
+    from PIL import Image
+    from pes13otpe import flkits, teamio
+
+    db = FakeDB()
+    db.players = {}
+    db.countries = {10: ["Chile", "Chile", "Chile"]}
+    flt = fl.FLTeam(269, "CD Palestino")
+    pos = [0, 1, 1, 2, 3, 4, 5, 6, 7, 11, 12, 0, 1, 5, 12]
+    for k, ps in enumerate(pos):
+        p = fl_player(700 + k, "Palestino %c" % (65 + k), ps, 22 + (k % 10))
+        db.players[p.id] = p
+        flt.squad.append((k, k + 1, p.id))
+
+    orig_emblem, orig_kits, orig_tex = flkits.emblem, flkits.team_kits, flkits.texture
+    try:
+        emb_buf = io.BytesIO()
+        Image.new("RGBA", (128, 128), (20, 140, 40, 255)).save(emb_buf, format="PNG")
+        flkits.emblem = lambda files, tid: emb_buf.getvalue()
+
+        class K:
+            kind, label, texture = "1st", "Home", "t"
+
+        kit_src = Image.new("RGB", (2048, 2048), (180, 20, 20))
+        flkits.team_kits = lambda files, tid: [K()]
+        flkits.texture = lambda files, name: kit_src
+
+        fd, out = tempfile.mkstemp(suffix=".pes13team")
+        os.close(fd)
+        nat = steal.Nations(eb, db)
+        rep = teamio.extract_team(flt, db, out, eb=eb, team=eb.teams[102], nations=nat, files=object(),
+                                  include_emblem=True, include_kits=True)
+        print(rep)
+        with zipfile.ZipFile(out, "r") as zf:
+            names = set(zf.namelist())
+            check({"info.txt", "names.bin", "squad.bin", "tactics.bin", "emblem.bin",
+                   "uni/pa/kit.png", "uni/pa/config.txt"}.issubset(names), ".pes13team has expected entries")
+            check(len(zf.read("names.bin")) == E.N_REC, ".pes13team names.bin is 1460 bytes")
+            check(len(zf.read("squad.bin")) == E.S_REC, ".pes13team squad.bin is 164 bytes")
+            check(len(zf.read("tactics.bin")) == E.T_REC, ".pes13team tactics.bin is 2756 bytes")
+            check(len(zf.read("emblem.bin")) == E.EMB_SIZE, ".pes13team emblem.bin is 49152 bytes")
+            check(all(len(zf.read("players/%d.bin" % i)) == E.P_REC for i in range(15)),
+                  ".pes13team has 15 valid 228-byte player records")
+        os.remove(out)
+        # Also test standalone extraction without EDIT.bin
+        fd2, out2 = tempfile.mkstemp(suffix=".pes13team")
+        os.close(fd2)
+        teamio.extract_team(flt, db, out2, files=object(), include_emblem=True, include_kits=True)
+        with zipfile.ZipFile(out2, "r") as zf:
+            check("squad.bin" in zf.namelist() and "tactics.bin" not in zf.namelist()
+                  and "players/0.bin" in zf.namelist(), ".pes13team works without EDIT.bin")
+        os.remove(out2)
+    finally:
+        flkits.emblem, flkits.team_kits, flkits.texture = orig_emblem, orig_kits, orig_tex
+
+
 if __name__ == "__main__":
     crypt_tests()
     eb = build_edit()
@@ -261,6 +319,7 @@ if __name__ == "__main__":
     assets_test(eb)
     pack_test()
     gamefiles_test()
+    extract_team_test(eb)
     from pes13otpe import kit13
     k = kit13.uv_test_kit()
     check(k.mode == "P" and k.size == (1024, 512), "UV test kit is 1024x512 8-bit")
