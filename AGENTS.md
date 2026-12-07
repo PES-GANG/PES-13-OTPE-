@@ -9,6 +9,7 @@ PES 13: OTPE = PES 6 Stealer + PES 6: OTPE, for PES 2013 PC. Python 3, PySide6, 
 | `pes13otpe/steal.py` | FL team -> PES 2013 team: plan (XI for the formation, numbers, matching), records for new players, conversion, apply. `Nations` learns the nationality numbers. |
 | `pes13otpe/assets.py` | Stealer assets: FL emblem -> EDIT.bin edited emblem; FL kit (PES 2021 layout) -> PES 2013 kit.png (mapping in `T`) and install in GDB\\uni. |
 | `pes13otpe/afs.py` | .img (AFS) entries, containers (byte-exact rebuild), WE00 textures, afs2fs roots/files; emblem packs (dt04 #77, dt0f #2739). |
+| `pes13otpe/gamefiles.py` | Without kitserver: emblem/kits straight into img\\dt04.img / dt0c.img (AFS entry replaced in place or appended; OTPE-backups + restore). |
 | `pes13otpe/kit13.py` | PES 2013 kit texture: regions of the 1024×512 kit.png, UV test kit, 8-bit conversion. |
 | `pes13otpe/gdb13.py` | Kitserver 13 `GDB/faces/map.txt` (comment lines by player id). |
 | `pes13otpe/fl.py`, `fledit.py`, `cpk.py`, `ftex.py`, `flkits.py` | Football Life readers, copied from PES 6 Stealer (`flkits.py` = its `kits.py` without the PES 6 parts). Keep them in sync with the Stealer. |
@@ -18,7 +19,7 @@ PES 13: OTPE = PES 6 Stealer + PES 6: OTPE, for PES 2013 PC. Python 3, PySide6, 
 ## Rules
 - **Formats live in [pes-2013-conocimietnos](https://github.com/javierchileno33/pes-2013-conocimietnos)**: every
   new finding goes there (Spanish docs) in the same turn the code starts using it.
-- Never write the EDIT.bin until the user presses Save; the first save keeps `EDIT.bin.bak-<date>`. Never rewrite `.img` files.
+- Never write the EDIT.bin until the user presses Save; the first save keeps `EDIT.bin.bak-<date>`. Never rewrite `.img` files, except through `gamefiles.py` when the user says the game has no kitserver (always with its OTPE-backups).
 - GDB `map.txt`: comment lines out, never delete; keep encoding/BOM; backup `map.txt.bak-<stamp>`.
 - Never copy ids between records: player and team ids stay where they are (kitserver uses them).
 - UI strings and docs of this repo in English. The maintainer writes in Spanish: answer him in Spanish. He does

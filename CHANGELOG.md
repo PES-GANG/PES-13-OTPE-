@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.9
+- Before changing anything for the emblem/kits, the Stealer **asks whether the game uses kitserver 13**:
+  - Yes: as before (emblem pack through afs2fs, kits in GDB\uni).
+  - No: **straight into the game's files**: emblem in img\dt04.img #77; kits in img\dt0c.img 6358+2B (goalkeeper)
+    and 6359+2B (home = texture 0, away = texture 1), B = the team's kit base (EDIT.bin, or dt04.img #35 when 256+).
+    Teams without a kit base cannot get kits without kitserver (reported). Each changed AFS entry is written in its
+    place when it fits, otherwise at the end of the .img; its original table line and bytes go to
+    <game>\OTPE-backups\<img>\<entry>.bin; **Restore game files...** puts them all back.
+- The top field is now the **PES 2013 folder** (the game folder; kitserver and GDB are found inside).
+
 ## 0.0.8
 - The EDIT.bin edited-emblem option is marked experimental: in the game, a team pointing to edited emblem 1 (with
   the 0x200000 flag and the in-use byte) still showed the X. Use the game's emblem pack (default).

@@ -14,7 +14,9 @@ author, made compatible with PES 2013:
 1. **Open...** your `EDIT.bin` (`Documents\KONAMI\Pro Evolution Soccer 2013\save`, or the patch's folder, e.g. `PesJP`).
 2. **Steal from**: *SP Football Life 2027* (its folder is found by itself), another game folder, or FL Mod Studio's
    unpacked tables (`common\etc\pesdb`; emblems and kits still need the game folder).
-3. The **Kitserver GDB** folder of PES 2013: stolen kits go to `GDB\uni\OTPE\<team>` (`pa`, `pb`, `ga`, `gb`) and
+3. The **PES 2013 folder** (the game folder). When you steal, the program asks whether the game uses kitserver 13.
+   Without kitserver, emblem and kits go straight into `img\dt04.img` / `img\dt0c.img` (backups in `OTPE-backups`,
+   *Restore game files...* puts them back). With kitserver: stolen kits go to `GDB\uni\OTPE\<team>` (`pa`, `pb`, `ga`, `gb`) and
    `uni\map.txt` points the team id to them; old face/hair lines of reused player ids are commented out (backups made).
 4. Choose the FL team on the left and the PES 2013 team on the right (same name is selected by itself), check the
    plan, choose *Steal the emblem* / *Steal the kits*, press **STEAL SQUAD**, then **Save** (the first save keeps `EDIT.bin.bak-<date>`).

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from . import __version__, afs, assets, editbin as E, fl, flkits, kit13, steal
+from . import __version__, afs, assets, gamefiles, editbin as E, fl, flkits, kit13, steal
 
 APP = "PES 13: OTPE"
 
@@ -69,8 +69,8 @@ class Main(QMainWindow):
 
         top = QGridLayout()
         self.edit_field = QLineEdit(readOnly=True)
-        self.gdb_field = QLineEdit(readOnly=True, placeholderText="kitserver\\GDB of PES 2013: stolen kits go to uni, "
-                                                                  "old faces of reused ids are commented out")
+        self.gdb_field = QLineEdit(readOnly=True, placeholderText="the PES 2013 game folder (with img\\ and, if you use it, "
+                                                                  "kitserver\\)")
         b_open, b_save = QPushButton("Open..."), QPushButton("Save")
         b_gdb = QPushButton("Browse...")
         b_open.clicked.connect(self.open_edit)
@@ -80,7 +80,7 @@ class Main(QMainWindow):
         top.addWidget(self.edit_field, 0, 1)
         top.addWidget(b_open, 0, 2)
         top.addWidget(b_save, 0, 3)
-        top.addWidget(QLabel("Kitserver GDB"), 1, 0)
+        top.addWidget(QLabel("PES 2013 folder"), 1, 0)
         top.addWidget(self.gdb_field, 1, 1)
         top.addWidget(b_gdb, 1, 2)
 
@@ -204,6 +204,9 @@ class Main(QMainWindow):
         b_steal.setStyleSheet("QPushButton{background:#c62828;color:white;border-radius:8px;padding:8px 24px}"
                               "QPushButton:hover{background:#e53935}")
         b_steal.clicked.connect(self.do_steal)
+        b_restore = QPushButton("Restore game files...")
+        b_restore.setToolTip("Puts back every emblem/kit entry of img\\*.img changed without kitserver (OTPE-backups)")
+        b_restore.clicked.connect(self.restore_game)
         self.report = QPlainTextEdit(readOnly=True)
         self.report.setMaximumHeight(140)
         mid = QWidget()
@@ -220,6 +223,7 @@ class Main(QMainWindow):
         opts.addLayout(col1)
         opts.addLayout(col2)
         opts.addStretch(1)
+        opts.addWidget(b_restore)
         opts.addWidget(b_steal)
         mv.addLayout(opts)
         mv.addWidget(self.report)
@@ -371,7 +375,7 @@ class Main(QMainWindow):
         return self.files
 
     def choose_gdb(self):
-        d = QFileDialog.getExistingDirectory(self, "Kitserver GDB folder (or the PES 2013 game folder)",
+        d = QFileDialog.getExistingDirectory(self, "PES 2013 game folder",
                                              self.gdb_field.text() or os.path.expanduser("~"))
         if d:
             self.settings["gdb"] = d
@@ -411,12 +415,64 @@ class Main(QMainWindow):
                             % (flt.name, team.name(), len(pl.entries),
                                sum(1 for e in pl.entries if e.match_id >= 0), left))
 
+    def ask_kitserver(self, game):
+        """Before changing anything: does this PES 2013 use kitserver? Returns True, False or None (cancel)."""
+        has = afs.kitserver_dir(game or "") is not None
+        m = QMessageBox(self)
+        m.setWindowTitle(APP)
+        m.setIcon(QMessageBox.Question)
+        m.setText("Does this PES 2013 use kitserver 13?")
+        m.setInformativeText(
+            "Yes: emblem and kits go to kitserver (afs2fs file and GDB\\uni); the game's files are not touched.\n"
+            "No: they are installed straight into the game's files (img\\dt04.img and img\\dt0c.img), with a "
+            "backup of every changed entry in OTPE-backups.\n\n"
+            + ("A kitserver folder was found in this game." if has else "No kitserver folder was found in this game."))
+        yes = m.addButton("Yes, kitserver", QMessageBox.YesRole)
+        no = m.addButton("No, change the game files", QMessageBox.NoRole)
+        m.addButton(QMessageBox.Cancel)
+        m.setDefaultButton(yes if has else no)
+        m.exec()
+        if m.clickedButton() is yes:
+            return True
+        if m.clickedButton() is no:
+            return False
+        return None
+
+    def restore_game(self):
+        game = gamefiles.game_dir(self.gdb_field.text())
+        if game is None:
+            QMessageBox.warning(self, APP, "Choose the PES 2013 game folder at the top.")
+            return
+        if QMessageBox.question(self, APP, "Put back the original emblems and kits in the game's .img files "
+                                "(everything the Stealer changed without kitserver)?") != QMessageBox.Yes:
+            return
+        try:
+            n = gamefiles.restore_all(game)
+        except OSError as e:
+            QMessageBox.critical(self, APP, "Could not restore:\n%s" % e)
+            return
+        self.status.setText("%d entries of the game's files restored." % n)
+
     def do_steal(self):
         if self.plan is None:
             QMessageBox.information(self, APP, "Choose a Football Life team and a PES 2013 team first.")
             return
+        place = self.gdb_field.text() or None
+        use_ks = None
+        if self.do_emblem.isChecked() or self.do_kits.isChecked():
+            use_ks = self.ask_kitserver(place)
+            if use_ks is None:
+                return
+            if use_ks and afs.kitserver_dir(place or "") is None:
+                QMessageBox.warning(self, APP, "No kitserver folder in the PES 2013 folder chosen at the top.")
+                return
+            if not use_ks and gamefiles.game_dir(place) is None:
+                QMessageBox.warning(self, APP, "Choose the PES 2013 game folder at the top (the one with img\\).")
+                return
         with Busy(self, "Stealing..."):
-            gdb = self.gdb_field.text() or None
+            ks = afs.kitserver_dir(place or "") if use_ks is not False else None
+            gdb = os.path.join(ks, "GDB") if ks else None
+            game = gamefiles.game_dir(place)
             rep = steal.apply(self.eb, self.nations, self.plan, gdb)
             extra = []
             files = self.fl_game_files() if (self.do_emblem.isChecked() or self.do_kits.isChecked()) else None
@@ -427,7 +483,11 @@ class Main(QMainWindow):
                     img = assets.emblem_image(files, self.plan.fl_team.id)
                     if img is None:
                         extra.append("  Emblem: FL has none for this team.")
-                    elif self.emblem_where.currentIndex() == 0 and afs.kitserver_dir(gdb):
+                    elif self.emblem_where.currentIndex() == 0 and use_ks is False:
+                        where = gamefiles.write_emblem(game, self.plan.team.id, img)
+                        assets.use_game_emblem(self.eb, self.plan.team)
+                        extra.append("  Emblem: game files, %s (backup in OTPE-backups)." % where)
+                    elif self.emblem_where.currentIndex() == 0 and gdb:
                         where = afs.write_emblem(gdb, self.plan.team.id, img)
                         assets.use_game_emblem(self.eb, self.plan.team)
                         extra.append("  Emblem: game emblem pack, %s (the team uses its own emblem id %d)."
@@ -441,7 +501,10 @@ class Main(QMainWindow):
                     extra.append("  Emblem: %s" % e)
             if files is not None and self.do_kits.isChecked():
                 try:
-                    extra += assets.steal_kits(files, self.plan.fl_team, self.plan.team, gdb)
+                    if use_ks is False:
+                        extra += gamefiles.steal_kits(game, files, self.plan.fl_team, self.eb, self.plan.team)
+                    else:
+                        extra += assets.steal_kits(files, self.plan.fl_team, self.plan.team, gdb)
                 except (OSError, ValueError) as e:
                     extra.append("  Kits: %s" % e)
             if extra:
