@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.8
+- The EDIT.bin edited-emblem option is marked experimental: in the game, a team pointing to edited emblem 1 (with
+  the 0x200000 flag and the in-use byte) still showed the X. Use the game's emblem pack (default).
+
 ## 0.0.7
 - Stolen emblems go by default **into the game's emblem pack** (dt04.img #77, and the patch's dt0f.img #2739 when it
   has one) through afs2fs, as `emblem_8080_<team id>_r` (128x128 8-bit like the game's): no 50-slot limit, and the

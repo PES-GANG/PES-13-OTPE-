@@ -190,7 +190,7 @@ class Main(QMainWindow):
             c.toggled.connect(self.make_plan)
         self.do_emblem = QCheckBox("Steal the emblem")
         self.emblem_where = QComboBox()
-        self.emblem_where.addItems(["in the game's emblem pack (afs2fs)", "as an edited emblem of the EDIT.bin"])
+        self.emblem_where.addItems(["in the game's emblem pack (afs2fs)", "as an edited emblem of the EDIT.bin (experimental: may show the X)"])
         self.do_kits = QCheckBox("Steal the kits (GDB\\uni)")
         self.do_emblem.setChecked(True)
         self.do_kits.setChecked(True)
