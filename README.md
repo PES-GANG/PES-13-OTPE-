@@ -9,7 +9,7 @@ author, made compatible with PES 2013:
 - **[PES 6: OTPE](https://github.com/javierchileno33/PES-6-EDITOR-OFF-THE-FIELD-EDITOR)**: kit studio and
   other off-the-pitch assets.
 
-## Features (0.0.4)
+## Features (0.0.12)
 ### Stealer tab — Football Life → EDIT.bin (squad, emblem, kits)
 1. **Open...** your `EDIT.bin` (`Documents\KONAMI\Pro Evolution Soccer 2013\save`, or the patch's folder, e.g. `PesJP`).
 2. **Steal from**: *SP Football Life 2027* (its folder is found by itself), another game folder, or FL Mod Studio's
@@ -33,6 +33,13 @@ What it does:
   installed with kitserver 13 (it needs a kit already in the GDB to copy `font.png`, `numbers.png` and `config.txt`).
 - PES 2013's nationality list is not documented, so it is **learned from the EDIT.bin** (national team squads and
   players with the same name in both games).
+
+### Copa Libertadores and the updated game (0.0.12)
+- The Libertadores teams are listed after the EDIT.bin teams (*[Lib 2012]*, *[Lib 2013]* with Data Pack 6.0).
+  Choose the PES 2013 folder at the top to see them. Their data is in the game's `.img` files; **Save** writes it.
+- Without kitserver nothing in an `.img` moves or grows: emblems and kits are fitted into their current space.
+- A team renamed in the Libertadores also changes its name copies in the EDIT.bin (that is what the game shows).
+  *Restore game files...* restores the `.img` files, not the EDIT.bin (use its `.bak-<date>` copy).
 
 ### Kits tab (0.0.2)
 - **Save UV test kit**: a 1024×512 8-bit kit.png with every region of the PES 2013 kit texture in its own colour and

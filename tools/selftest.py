@@ -215,7 +215,6 @@ def pack_test():
 
 
 def gamefiles_test():
-    import struct
     from pes13otpe import gamefiles
 
     def check_adxf(path):
@@ -243,13 +242,91 @@ def gamefiles_test():
     e0 = afs.read_img_entry(p, 0)
     check(e0.startswith(b"x" * 300) and e0[300:] == b"\0" * (len(e0) - 300) and len(e0) == 3000,
           "shrunk AFS entry keeps CRI ADXF sector count with zero padding")
-    # 2. Growing entry 1 past 1 sector (5000 B = 3 sectors) must rebuild sequentially
-    gamefiles.replace_entry(g, "dt0c.img", 1, b"y" * 5000)
-    check_adxf(p)
-    check(afs.read_img_entry(p, 1) == b"y" * 5000 and afs.read_img_entry(p, 2) == b"C" * 10,
-          "grown AFS entry rebuilds .img sequentially")
+    # 2. An entry that needs more sectors is refused and nothing changes: entries never move
+    before = open(p, "rb").read()
+    try:
+        gamefiles.replace_entry(g, "dt0c.img", 1, b"y" * 5000)
+        check(False, "oversized entry refused")
+    except ValueError:
+        check(open(p, "rb").read() == before, "oversized entry refused, .img untouched")
     # 3. Restore all must bring back the exact original bytes
-    check(gamefiles.restore_all(g) == 2 and open(p, "rb").read() == bytes(f), "game files restored byte-exact")
+    check(gamefiles.restore_all(g) == 1 and open(p, "rb").read() == bytes(f), "game files restored byte-exact")
+
+
+def emblem_patch_test():
+    from PIL import Image
+    from pes13otpe import gamefiles
+    noise = Image.effect_noise((128, 128), 90).convert("RGBA")
+    c = afs.Container(b"\0\0\0\0\x08\0\0\0")
+    c.items = [["emblem_8080_%04d_r" % n, afs.pack_item(afs.we00_8bit(noise))] for n in (7, 8)]
+    entry = afs.pack_entry(c.build())
+    out = gamefiles.patch_emblem(entry, "emblem_8080_0007_r", Image.new("RGBA", (64, 64), (200, 0, 0, 255)))
+    check(len(out) == len(entry), "emblem patch keeps the pack size")
+    back = afs.Container(afs.unpack_entry(out)[0])
+    check(back.find("emblem_8080_0008_r")[1] == c.items[1][1], "other emblems untouched")
+    im = afs.we00_image(afs.item_texture(back.find("emblem_8080_0007_r")[1]))
+    check(im.getpixel((64, 64))[0] > 190, "new emblem readable")
+    check(gamefiles.patch_emblem(entry, "emblem_8080_0009_r", noise) is None, "team without emblem reported")
+
+
+def libertadores_test():
+    from pes13otpe import gamefiles, libertadores
+
+    def entry(body):
+        return struct.pack("<IIIIi12x", 1, 8, 32, len(body), -16) + body
+
+    ids = [5000 + i for i in range(20)]
+    players = bytearray(len(ids) * E.P_REC)
+    for i, pid in enumerate(ids):
+        struct.pack_into("<I", players, i * E.P_REC, pid)
+        E.put_str(players, i * E.P_REC + 50, 46, "LIB PLAYER %d" % i)
+    names = bytearray(E.N_REC)
+    E.put_str(names, 0, 72, "OLD LIB")
+    struct.pack_into("<H", names, 1444, 2288)
+    squads = bytearray(E.S_REC)
+    struct.pack_into("<I20I", squads, 0, 2288, *ids)
+    tactics = bytearray(libertadores.TAC_REC)
+    struct.pack_into("<H", tactics, 0, 2288)
+    tactics[79:90] = bytes([0, 9, 3, 3, 8, 21, 17, 19, 23, 22, 38])
+    kits = bytearray(E.K_REC)
+    struct.pack_into("<HH", kits, 0, 2288, 249)
+    key = b"OLD_LIB".ljust(76, b"\0")
+    extra = struct.pack("<II", 4, 8) + struct.pack("<IIi", 64, 0, -16) * 3 + struct.pack("<IIi", 64, 152, -16)
+    extra = extra.ljust(64, b"\0") + b"OLD LIB".ljust(76, b"\0") + key
+
+    bodies = {"players": entry(players), "tactics": entry(tactics), "names": entry(names),
+              "squads": entry(squads), "extra": extra, "kits": entry(kits)}
+    read = libertadores.Lib._read
+    libertadores.Lib._read = lambda self, img, n: afs.pack_entry(bodies[n], compressed=True)
+    try:
+        main = build_edit()
+        o = E.N_OFF + 5 * E.N_REC
+        main.data[o:o + E.N_REC] = names
+        main.data[100000 + E.SIZE // 2:100000 + E.SIZE // 2 + 1444] = names[:1444]     # the second copy
+        lib = libertadores.Lib(tempfile.mkdtemp(), main, "Lib", "Lib", "dt04.img", {k: k for k in bodies})
+    finally:
+        libertadores.Lib._read = read
+    team = lib.teams[2288]
+    check(lib.kit_base(team) == 249 and len(lib.squad_teams()) == 1, "Libertadores database read")
+    db = FakeDB()
+    db.players, db.countries = {}, {}
+    flt = fl.FLTeam(9, "Audax Italiano")
+    for k, ps in enumerate([0, 1, 1, 2, 3, 4, 5, 6, 7, 11, 12, 0, 1]):
+        p = fl_player(800 + k, "Audax %c" % (65 + k), ps, 22)
+        db.players[p.id] = p
+        flt.squad.append((k, k + 1, p.id))
+    nat = steal.Nations(main, db)
+    pl = steal.plan(lib, team, db, flt, nations=nat)
+    pl.rename = True
+    steal.apply(lib, nat, pl)
+    sq = lib.squad(team)
+    check(sum(1 for p, _ in sq if p) == 13 and set(p for p, _ in sq if p) <= set(ids), "new players reuse Lib records")
+    check(sq[-1] == (0, 0xFF), "empty slots keep shirt number 0xFF")
+    check(lib.body["extra"][64 + 76:] == key, "internal team key kept")
+    check(main.data[100000 + E.SIZE // 2:][:14] == b"Audax Italiano" and main.data[o:o + 14] == b"Audax Italiano",
+          "every name copy in the EDIT.bin updated")
+    lib.use_kitserver = True
+    check(len(lib.prepare()) == 5, "changed entries listed (players, tactics, names, squads, extra)")
 
 
 def extract_team_test(eb):
@@ -319,6 +396,8 @@ if __name__ == "__main__":
     assets_test(eb)
     pack_test()
     gamefiles_test()
+    emblem_patch_test()
+    libertadores_test()
     extract_team_test(eb)
     from pes13otpe import kit13
     k = kit13.uv_test_kit()

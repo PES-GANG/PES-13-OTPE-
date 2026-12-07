@@ -68,6 +68,33 @@ def afs2fs_file(roots, img_name, n):
     return found
 
 
+def attached(game):
+    """Whether kitserver is attached to the game: pes2013.exe loads <folder>\\kload (True when there is no exe)."""
+    exe = os.path.join(game, "pes2013.exe")
+    if not os.path.isfile(exe):
+        return True
+    with open(exe, "rb") as f:
+        return b"\\kload" in f.read().lower()
+
+
+def find_dlc(game):
+    """The dt0f.img of Data Pack 6.0 (ProgramData download folder first, then img), or None (doc 17)."""
+    pd = os.environ.get("ProgramData") or r"C:\ProgramData"
+    for p in (os.path.join(pd, "KONAMI", "Pro Evolution Soccer 2013", "download", "dt0f.img"),
+              os.path.join(game or "", "img", "dt0f.img")):
+        try:
+            with open(p, "rb") as f:
+                head = f.read(8)
+                if head[:4] != b"AFS\0" or struct.unpack_from("<I", head, 4)[0] <= 2001:
+                    continue
+                f.seek(8 + 8 * 1997)
+                if struct.unpack("<II", f.read(8))[1] > 0:
+                    return p
+        except OSError:
+            continue
+    return None
+
+
 # ------------------------------------------------------------------ containers
 
 def _wesys(b):
@@ -206,6 +233,8 @@ def write_emblem(game_or_gdb, team_id, img, stamp=None):
             src = open(path, "rb").read()
         elif img_name == "dt04.img":
             src = read_img_entry(os.path.join(game, "img", img_name), n)
+        elif find_dlc(game):
+            src = read_img_entry(find_dlc(game), n)
         else:
             continue                                  # dt0f #2739 is empty in the original game
         body, compressed = unpack_entry(src)

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from . import __version__, afs, assets, gamefiles, editbin as E, fl, flkits, kit13, steal, teamio
+from . import __version__, afs, assets, gamefiles, editbin as E, fl, flkits, kit13, libertadores, steal, teamio
 
 APP = "PES 13: OTPE"
 
@@ -66,6 +66,7 @@ class Main(QMainWindow):
         self.settings = load_settings()
         self.eb = self.db = self.nations = self.plan = self.files = None
         self.dirty = False
+        self.libs = []
 
         top = QGridLayout()
         self.edit_field = QLineEdit(readOnly=True)
@@ -104,6 +105,7 @@ class Main(QMainWindow):
             self.load_edit(path)
         if self.settings.get("gdb"):
             self.gdb_field.setText(self.settings["gdb"])
+            self.load_libs()
         src = self.settings.get("fl")
         if src and os.path.isdir(src):
             self.load_fl(src, self.settings.get("fl_tables", False))
@@ -173,7 +175,7 @@ class Main(QMainWindow):
         right = QWidget()
         rv = QVBoxLayout(right)
         rv.setContentsMargins(0, 0, 0, 0)
-        rv.addWidget(QLabel("PES 2013 team (EDIT.bin)"))
+        rv.addWidget(QLabel("PES 2013 team (EDIT.bin / Libertadores)"))
         rv.addWidget(self.pes_filter)
         rv.addWidget(self.pes_list)
 
@@ -190,8 +192,8 @@ class Main(QMainWindow):
             c.toggled.connect(self.make_plan)
         self.do_emblem = QCheckBox("Steal the emblem")
         self.emblem_where = QComboBox()
-        self.emblem_where.addItems(["in the game's emblem pack (afs2fs)", "as an edited emblem of the EDIT.bin (experimental: may show the X)"])
-        self.do_kits = QCheckBox("Steal the kits (GDB\\uni)")
+        self.emblem_where.addItems(["in the game's emblem pack", "as an edited emblem of the EDIT.bin (experimental: may show the X)"])
+        self.do_kits = QCheckBox("Steal the kits")
         self.do_emblem.setChecked(True)
         self.do_kits.setChecked(True)
         b_steal = QPushButton("STEAL SQUAD")
@@ -275,33 +277,56 @@ class Main(QMainWindow):
         self.edit_field.setText(path)
         self.dirty = False
         self.nations = None
-        self.fill_pes()
+        self.load_libs()
         self.status.setText("EDIT.bin: %d players, %d teams with a squad."
                             % (len(self.eb.pidx), len(self.eb.squad_teams())))
+
+    def load_libs(self):
+        """The Copa Libertadores teams live in the game's .img files, not in the EDIT.bin."""
+        self.libs = []
+        game = gamefiles.game_dir(self.gdb_field.text())
+        if self.eb is not None and game is not None:
+            try:
+                self.libs = libertadores.load_all(game, self.eb)
+            except (OSError, ValueError) as e:
+                self.report.setPlainText("Copa Libertadores teams not loaded: %s" % e)
+        self.fill_pes()
 
     def save_edit(self):
         if self.eb is None:
             return
+        written = []
         try:
             with Busy(self, "Saving..."):
+                for lib in self.libs:
+                    written += lib.save()
                 self.eb.save()
-        except OSError as e:
+        except (OSError, ValueError) as e:
             QMessageBox.critical(self, APP, "Could not save:\n%s" % e)
             return
         self.dirty = False
-        self.status.setText("Saved %s (the first save keeps a copy EDIT.bin.bak-<date>)." % self.eb.path)
+        self.status.setText("Saved %s (the first save keeps a copy EDIT.bin.bak-<date>).%s"
+                            % (self.eb.path, " Libertadores: %s." % ", ".join(written) if written else ""))
 
     def fill_pes(self):
         self.pes_list.clear()
         if self.eb is None:
             return
         f = steal.norm(self.pes_filter.text())
-        for t in self.eb.squad_teams():
-            if f and f not in steal.norm(t.name()):
-                continue
-            it = QListWidgetItem("%s%s" % (t.name(), "  (national)" if t.national() else ""))
-            it.setData(Qt.UserRole, t.id)
-            self.pes_list.addItem(it)
+        for k, src in [(-1, self.eb)] + list(enumerate(self.libs)):
+            for t in src.squad_teams():
+                if f and f not in steal.norm(t.name()):
+                    continue
+                tag = "  [%s]" % src.short if k >= 0 else "  (national)" if t.national() else ""
+                it = QListWidgetItem(t.name() + tag)
+                it.setData(Qt.UserRole, t.id)
+                it.setData(Qt.UserRole + 1, k)
+                self.pes_list.addItem(it)
+
+    def source_of(self, item):
+        """The database a PES team item belongs to: the EDIT.bin or a Libertadores one."""
+        k = item.data(Qt.UserRole + 1)
+        return self.eb if k < 0 else self.libs[k]
 
     # ------------------------------------------------------------ Football Life
     def choose_fl(self, tables):
@@ -364,7 +389,7 @@ class Main(QMainWindow):
         k = steal.norm(it.text())
         for i in range(self.pes_list.count()):
             pi = self.pes_list.item(i)
-            if steal.norm(self.eb.teams[pi.data(Qt.UserRole)].name()) == k:
+            if steal.norm(self.source_of(pi).teams[pi.data(Qt.UserRole)].name()) == k:
                 self.pes_list.setCurrentItem(pi)
                 return
         self.make_plan()
@@ -387,13 +412,15 @@ class Main(QMainWindow):
             self.settings["gdb"] = d
             save_settings(self.settings)
             self.gdb_field.setText(d)
+            self.load_libs()
 
     # ------------------------------------------------------------ plan / steal
     def chosen(self):
         a, b = self.fl_list.currentItem(), self.pes_list.currentItem()
         if a is None or b is None or self.eb is None or self.db is None:
             return None, None
-        return self.db.teams.get(a.data(Qt.UserRole)), self.eb.teams.get(b.data(Qt.UserRole))
+        self.target = self.source_of(b)
+        return self.db.teams.get(a.data(Qt.UserRole)), self.target.teams.get(b.data(Qt.UserRole))
 
     def make_plan(self, *_):
         flt, team = self.chosen()
@@ -404,14 +431,14 @@ class Main(QMainWindow):
         if self.nations is None:
             with Busy(self, "Learning the EDIT.bin's nationalities..."):
                 self.nations = steal.Nations(self.eb, self.db)
-        self.plan = pl = steal.plan(self.eb, team, self.db, flt, keep=self.keep.isChecked(), nations=self.nations)
+        self.plan = pl = steal.plan(self.target, team, self.db, flt, keep=self.keep.isChecked(), nations=self.nations)
         pl.stats, pl.rename = self.stats.isChecked(), self.rename.isChecked()
-        roles = self.eb.roles(team)
+        roles = self.target.roles(team)
         self.table.setRowCount(len(pl.entries))
         for r, e in enumerate(pl.entries):
             role = fl.POS[steal.fl_pos_of_place(roles[e.slot])] if e.slot < 11 else "Sub"
             have = ("yes: %s%s" % (e.match_name, " (renamed)" if e.rename else "") if e.match_id >= 0
-                    else "new (record of %s)" % self.eb.player_name(e.new_id) if e.new_id > 0 else "no free record")
+                    else "new (record of %s)" % self.target.player_name(e.new_id) if e.new_id > 0 else "no free record")
             for c, v in enumerate((str(e.slot + 1), role, "%s (%s)" % (e.p.name(), e.p.pos()), str(e.number),
                                    str(e.p.age), str(e.p.overall()), have)):
                 self.table.setItem(r, c, QTableWidgetItem(v))
@@ -423,16 +450,18 @@ class Main(QMainWindow):
 
     def ask_kitserver(self, game):
         """Before changing anything: does this PES 2013 use kitserver? Returns True, False or None (cancel)."""
-        has = afs.kitserver_dir(game or "") is not None
+        folder = gamefiles.game_dir(game)
+        has = afs.kitserver_dir(game or "") is not None and (folder is None or afs.attached(folder))
         m = QMessageBox(self)
         m.setWindowTitle(APP)
         m.setIcon(QMessageBox.Question)
         m.setText("Does this PES 2013 use kitserver 13?")
         m.setInformativeText(
-            "Yes: emblem and kits go to kitserver (afs2fs file and GDB\\uni); the game's files are not touched.\n"
-            "No: they are installed straight into the game's files (img\\dt04.img and img\\dt0c.img), with a "
+            "Yes: emblem, kits and Libertadores teams go to kitserver (afs2fs files and GDB\\uni); the game's files "
+            "are not touched.\n"
+            "No: they are written straight into the game's .img files (and the Data Pack's dt0f.img), with a "
             "backup of every changed entry in OTPE-backups.\n\n"
-            + ("A kitserver folder was found in this game." if has else "No kitserver folder was found in this game."))
+            + ("Kitserver is installed in this game." if has else "Kitserver is not attached to this game."))
         yes = m.addButton("Yes, kitserver", QMessageBox.YesRole)
         no = m.addButton("No, change the game files", QMessageBox.NoRole)
         m.addButton(QMessageBox.Cancel)
@@ -449,14 +478,15 @@ class Main(QMainWindow):
         if game is None:
             QMessageBox.warning(self, APP, "Choose the PES 2013 game folder at the top.")
             return
-        if QMessageBox.question(self, APP, "Put back the original emblems and kits in the game's .img files "
-                                "(everything the Stealer changed without kitserver)?") != QMessageBox.Yes:
+        if QMessageBox.question(self, APP, "Put back the original entries of the game's .img files (emblems, kits and "
+                                "Libertadores teams changed without kitserver)? The EDIT.bin is not touched.") != QMessageBox.Yes:
             return
         try:
             n = gamefiles.restore_all(game)
         except OSError as e:
             QMessageBox.critical(self, APP, "Could not restore:\n%s" % e)
             return
+        self.load_libs()
         self.status.setText("%d entries of the game's files restored." % n)
 
     def do_extract(self):
@@ -478,6 +508,8 @@ class Main(QMainWindow):
         self.settings["extract_dir"] = os.path.dirname(dest)
         save_settings(self.settings)
         _, team = self.chosen()
+        if team is not None and self.target is not self.eb:
+            team = None                 # a Libertadores team has no EDIT.bin records to take tactics from
         if self.eb is not None and self.nations is None:
             with Busy(self, "Learning the EDIT.bin's nationalities..."):
                 self.nations = steal.Nations(self.eb, self.db)
@@ -504,7 +536,8 @@ class Main(QMainWindow):
             return
         place = self.gdb_field.text() or None
         use_ks = None
-        if self.do_emblem.isChecked() or self.do_kits.isChecked():
+        target, lib = self.target, self.target is not self.eb
+        if lib or self.do_emblem.isChecked() or self.do_kits.isChecked():
             use_ks = self.ask_kitserver(place)
             if use_ks is None:
                 return
@@ -518,8 +551,23 @@ class Main(QMainWindow):
             ks = afs.kitserver_dir(place or "") if use_ks is not False else None
             gdb = os.path.join(ks, "GDB") if ks else None
             game = gamefiles.game_dir(place)
-            rep = steal.apply(self.eb, self.nations, self.plan, gdb)
             extra = []
+            if lib:
+                state = target.snapshot()
+                target.use_kitserver = bool(use_ks)
+                if use_ks:
+                    target.ks = ks
+            rep = steal.apply(target, self.nations, self.plan, gdb)
+            if lib:
+                try:
+                    target.prepare()            # fails now, not at Save, when something does not fit
+                except (OSError, ValueError) as e:
+                    target.rollback(state)
+                    QApplication.restoreOverrideCursor()
+                    QMessageBox.warning(self, APP, "Nothing was changed:\n%s" % e)
+                    QApplication.setOverrideCursor(Qt.WaitCursor)
+                    return
+                rep = rep.replace("records of free agents, weakest first", "records of the players who leave")
             files = self.fl_game_files() if (self.do_emblem.isChecked() or self.do_kits.isChecked()) else None
             if (self.do_emblem.isChecked() or self.do_kits.isChecked()) and files is None:
                 extra.append("  Emblem/kits: they need Football Life's game folder (Steal from: SP Football Life 2027).")
@@ -528,13 +576,15 @@ class Main(QMainWindow):
                     img = assets.emblem_image(files, self.plan.fl_team.id)
                     if img is None:
                         extra.append("  Emblem: FL has none for this team.")
-                    elif self.emblem_where.currentIndex() == 0 and use_ks is False:
+                    elif (lib or self.emblem_where.currentIndex() == 0) and use_ks is False:
                         where = gamefiles.write_emblem(game, self.plan.team.id, img)
-                        assets.use_game_emblem(self.eb, self.plan.team)
+                        if not lib:
+                            assets.use_game_emblem(self.eb, self.plan.team)
                         extra.append("  Emblem: game files, %s (backup in OTPE-backups)." % where)
-                    elif self.emblem_where.currentIndex() == 0 and gdb:
+                    elif (lib or self.emblem_where.currentIndex() == 0) and gdb:
                         where = afs.write_emblem(gdb, self.plan.team.id, img)
-                        assets.use_game_emblem(self.eb, self.plan.team)
+                        if not lib:
+                            assets.use_game_emblem(self.eb, self.plan.team)
                         extra.append("  Emblem: game emblem pack, %s (the team uses its own emblem id %d)."
                                      % ("; ".join(where), self.plan.team.id))
                     else:
@@ -547,7 +597,7 @@ class Main(QMainWindow):
             if files is not None and self.do_kits.isChecked():
                 try:
                     if use_ks is False:
-                        extra += gamefiles.steal_kits(game, files, self.plan.fl_team, self.eb, self.plan.team)
+                        extra += gamefiles.steal_kits(game, files, self.plan.fl_team, target, self.plan.team)
                     else:
                         extra += assets.steal_kits(files, self.plan.fl_team, self.plan.team, gdb)
                 except (OSError, ValueError) as e:
@@ -555,13 +605,13 @@ class Main(QMainWindow):
             if extra:
                 rep = rep.replace("\n\nAbilities", "\n" + "\n".join(extra) + "\n\nAbilities", 1)
         self.dirty = True
-        tid = self.plan.team.id
+        tid, src = self.plan.team.id, self.libs.index(target) if lib else -1
         self.fill_pes()
         for i in range(self.pes_list.count()):
-            if self.pes_list.item(i).data(Qt.UserRole) == tid:
+            if (self.pes_list.item(i).data(Qt.UserRole), self.pes_list.item(i).data(Qt.UserRole + 1)) == (tid, src):
                 self.pes_list.setCurrentRow(i)     # re-plans: now everyone shows as already in the EDIT.bin
         self.report.setPlainText(rep)
-        self.status.setText("Done. Press Save to write the EDIT.bin.")
+        self.status.setText("Done. Press Save to write the %s." % ("Libertadores team and the EDIT.bin" if lib else "EDIT.bin"))
 
     def closeEvent(self, ev):
         if self.dirty and QMessageBox.question(self, APP, "Close without saving the EDIT.bin?") != QMessageBox.Yes:

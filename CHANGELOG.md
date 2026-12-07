@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.12
+- **Copa Libertadores teams** are now in the PES 2013 team list (they are not in the EDIT.bin): *[Lib 2012]* and
+  *[Lib 2013]* with Data Pack 6.0, *[Libertadores]* on 1.00. Squad, players, set-piece takers, name, emblem and kits
+  can be stolen into them; **Save** writes them (kitserver, or inside the .img). New players take the records of the
+  ones who leave.
+- **Updated game (1.04 + Data Pack 6.0)**: `dt0f.img` is used (ProgramData download folder or `img`) for the
+  Libertadores teams, the emblems (#2739) and the kit bases 256-383.
+- **Emblems no longer rebuild the pack** (that stops the game from starting): only the bytes of the team's current
+  emblem change, with fewer colours if needed. A team without an emblem in the game needs kitserver.
+- **No `.img` is rebuilt or changes size any more**: kits that do not fit get fewer colours.
+- Kitserver is offered by default only when it is attached to `pes2013.exe`.
+- New dependency: `zopfli` (the Libertadores 2013 players entry has about 100 bytes of room with plain zlib).
+
 ## 0.0.11
 - **Extract team (`.pes13team`)**: added an **Extract team (.pes13team)...** button in the Stealer tab that exports
   the selected Football Life team directly in PES 2013 Editor AIo's `.pes13team` format (`info.txt`, `names.bin`,
