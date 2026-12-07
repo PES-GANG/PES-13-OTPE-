@@ -230,6 +230,10 @@ class KitsTab(QWidget):
         row.addWidget(self.pv_number)
         right.addLayout(row)
         self.view_3d, self.view_kit = View3D(), QLabel()
+        self.source = QLabel()
+        self.source.setWordWrap(True)
+        self.source.setStyleSheet("font-weight:bold;")
+        right.addWidget(self.source)
         self.view_numbers, self.view_font = QLabel(), QLabel()
         row = QHBoxLayout()
         for label, yaw in (("Front", 0), ("Back", 180), ("Left side", -90), ("Right side", 90)):
@@ -358,6 +362,9 @@ class KitsTab(QWidget):
     def forget_work(self, *_):
         self.work = None                  # the kit open in Blender belongs to the previous team/slot
 
+    def set_source(self, text):
+        self.source.setText("Kit shown comes from %s" % text)
+
     def load(self):
         n = self.need()
         if not n:
@@ -365,10 +372,10 @@ class KitsTab(QWidget):
         got = K.load_kit(n[0], n[1], self.team_name(), self.slot.currentData())
         if got["kit"] is None:
             d = self.team.currentData()
-            if self.main.eb is not None and d and d[0] == n[1] and gamefiles.game_dir(self.main.gdb_field.text()):
-                self.load_game_files()         # nothing in kitserver: the team still wears the game's own kit
-            else:
-                self.main.status.setText("This team has no kit.png in %s: make a new one and install it." % got["dir"])
+            name = d[1] if d and d[0] == n[1] else "Team %d" % n[1]
+            if QMessageBox.question(self, APP, "%s has no kit in kitserver (GDB).\n\nLoad the one inside the game "
+                                    "files (dt0c.img / dt0f.img) instead?" % name) == QMessageBox.Yes:
+                self.load_game_files()
             return
         self.work = None
         self.kit, self.config = got["kit"], got["config"]
@@ -389,6 +396,7 @@ class KitsTab(QWidget):
         self.filling = False
         self.make_glyphs.setChecked(self.own_numbers is None and self.own_font is None)
         self.render_glyphs()
+        self.set_source("kitserver GDB: %s" % got["dir"])
         self.main.status.setText("Loaded %s" % got["dir"])
 
     def load_game_files(self):
@@ -408,6 +416,7 @@ class KitsTab(QWidget):
         self.own_numbers = self.own_font = None
         self.make_glyphs.setChecked(False)          # the game keeps using its own numbers and letters
         self.show_preview()
+        self.set_source("game files: %s" % where)
         self.main.status.setText("Loaded %s's kit from %s. Tick \"Make new letters and numbers\" to replace "
                                  "the game's." % (d[1], where))
 
@@ -415,6 +424,7 @@ class KitsTab(QWidget):
     def new_kit(self):
         self.work = None
         self.kit = K.plain_kit(*(self.colour[k].rgb() for k in ("shirt", "shorts", "socks", "trim")))
+        self.set_source("a new plain kit")
         self.render_glyphs()
 
     def import_png(self):
@@ -427,6 +437,7 @@ class KitsTab(QWidget):
                 return
             self.kit = im.convert("RGBA").resize((kit13.W, kit13.H), Image.LANCZOS)
         self.work = None
+        self.set_source("the PNG %s" % f)
         self.show_preview()
 
     def export_png(self):

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.18
+- *Load from kitserver (GDB)* no longer reads the game files by itself: when the team has nothing in the GDB it asks.
+  The preview says where the shown kit comes from (kitserver folder, `.img` entry, PNG or new kit).
+
 ## 0.0.17
 - **League stealer**: *Steal whole league...* in the Stealer tab steals every club of a Football Life league into the
   PES 2013 / Libertadores teams you choose (squads, names, emblems, kits), with a progress bar; the choices are
