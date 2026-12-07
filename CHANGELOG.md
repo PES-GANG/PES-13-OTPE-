@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.5
+- Stolen kits: the collar (strip x 605-629) takes FL's collar colour instead of a per-channel median of the shirt
+  (it came out skin-coloured on striped shirts); the captain armband is painted only where the game samples it
+  (it left yellow lines on the shoulders); kit colours by most common colour.
+
 ## 0.0.4
 - **Stealer** tab (was Squads): "Steal from" chooses SP Football Life 2027 (found by itself), another game folder or
   FL Mod Studio's tables; big **STEAL SQUAD** button.

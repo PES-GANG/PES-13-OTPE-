@@ -18,7 +18,7 @@ REGIONS = {
                                                 "armhole corner"),
     "armband2": ((300, 0, 385, 100), (255, 200, 0), "part of the captain armband too (seen on its back side, short "
                                                   "and long sleeves): paint the armband in both boxes"),
-    "trim":   ((605, 0, 629, 286), (230, 150, 30), "? narrow strip next to the torso (collar band?)"),
+    "trim":   ((605, 0, 629, 286), (230, 150, 30), "collar (the orange neck line of the UV test kit)"),
     "sleeves": ((629, 0, 1024, 373), (40, 90, 200), "x = along the arm, y = around it (confirmed). y 0-184 RIGHT sleeve, "
                                                      "y 184-372 LEFT sleeve. Shoulder at x~1024, wrist at x=629 (long "
                                                      "sleeves use all of it, seen in the edit menu); short sleeves use the "

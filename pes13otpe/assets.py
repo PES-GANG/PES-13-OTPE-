@@ -27,7 +27,11 @@ T = {
     "sleeve_y": ((0.0, 184.0), (184.0, 373.0)),    # right, left
     "sock_x": ((629.0, 829.0), (829.0, 1024.0)),   # right, left
     "sock_y": (373.0, 512.0),
-    "armbands": ((0, 0, 85, 100), (300, 0, 385, 100)),
+    # captain armband: only the part the game samples (where the game's Barcelona has the senyera), so nothing
+    # bleeds into the shoulders
+    "armbands": ((10, 38, 62, 72), (328, 38, 380, 72)),
+    "collar_strip": (605, 0, 629, 286),
+    "collar21": (700, 1870, 1350, 2040),             # PES 2021: collar at the bottom of the texture
     # PES 2021 (pixels of 2048x2048; PES 6 Stealer's kitconv.TEMPLATE)
     "front_x": (610.0, 1440.0), "front_y": (930.0, 1860.0),
     "back_x": (1382.0, 666.0), "back_y": (930.0, 13.0),
@@ -116,9 +120,16 @@ def _grid(x0, x1, y0, y1):
     return slice(int(y0), int(y1)), slice(int(x0), int(x1)), xx, yy
 
 
-def _median(src, box, k):
+def _mode(src, box, k):
+    """Most common colour of a box (a per-channel median of a striped shirt gives a colour that is not in it)."""
     x0, y0, x1, y1 = (int(c * k) for c in box)
-    return np.median(src[y0:y1, x0:x1].reshape(-1, 3), axis=0)
+    a = src[y0:y1, x0:x1].reshape(-1, 3)
+    if not len(a):
+        return None
+    q = (a // 32).astype(np.int32)
+    key = q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]
+    best = np.bincount(key).argmax()
+    return a[key == best].mean(axis=0)
 
 
 def convert(img, t=T):
@@ -131,7 +142,10 @@ def convert(img, t=T):
     def S(x, y):
         return _sample(src, x * k, y * k)
 
-    shirt = _median(src, (700, 1250, 1350, 1850), k)
+    shirt = _mode(src, (700, 1250, 1350, 1850), k)
+    collar = _mode(src, t["collar21"], k)
+    if collar is None or collar.max() < 12:          # empty / black area: use the shirt colour
+        collar = shirt
     out[:] = shirt
 
     # torso: right side -> front -> left side -> back -> right side
@@ -183,8 +197,9 @@ def convert(img, t=T):
         x21 = _lerp((xx - sx0) / (sx1 - sx0), rx0, rx1)
         out[rows, cols] = S(x21, y21)
 
-    # trim strip next to the torso: shirt colour; captain armband boxes
-    out[0:286, 605:629] = shirt
+    # collar strip next to the torso (the collar: it showed skin-coloured with a median colour); captain armband
+    x0, y0, x1, y1 = t["collar_strip"]
+    out[y0:y1, x0:x1] = collar
     for x0, y0_, x1, y1_ in t["armbands"]:
         out[y0_:y1_, x0:x1] = ARMBAND
     rgb = Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8), "RGB")
@@ -193,7 +208,7 @@ def convert(img, t=T):
 
 def colours(kit_png):
     a = np.asarray(kit_png.convert("RGB"), dtype=np.float32)
-    med = lambda b: tuple(int(c) for c in np.median(a[b[1]:b[3], b[0]:b[2]].reshape(-1, 3), axis=0))
+    med = lambda b: tuple(int(c) for c in _mode(a, b, 1.0))
     return {"main": med((100, 60, 290, 250)), "second": med((360, 60, 600, 250)),
             "shorts": med((100, 320, 290, 480)), "socks": med((660, 420, 800, 500))}
 
