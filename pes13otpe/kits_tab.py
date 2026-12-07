@@ -364,7 +364,11 @@ class KitsTab(QWidget):
             return
         got = K.load_kit(n[0], n[1], self.team_name(), self.slot.currentData())
         if got["kit"] is None:
-            self.main.status.setText("This team has no kit.png in %s: make a new one and install it." % got["dir"])
+            d = self.team.currentData()
+            if self.main.eb is not None and d and d[0] == n[1] and gamefiles.game_dir(self.main.gdb_field.text()):
+                self.load_game_files()         # nothing in kitserver: the team still wears the game's own kit
+            else:
+                self.main.status.setText("This team has no kit.png in %s: make a new one and install it." % got["dir"])
             return
         self.work = None
         self.kit, self.config = got["kit"], got["config"]
@@ -395,10 +399,7 @@ class KitsTab(QWidget):
                                                "at the top and pick a team from the list.")
             return
         try:
-            for src in [self.main.eb] + list(self.main.libs):
-                if d[0] in src.teams:
-                    kit, where = K.game_kit(game, src, src.teams[d[0]], self.slot.currentData())
-                    break
+            kit, where = K.game_kit(game, [self.main.eb] + list(self.main.libs), d[0], self.slot.currentData())
         except (OSError, ValueError, IndexError, struct.error, zlib.error) as e:
             QMessageBox.information(self, APP, "Could not read the kit from the game files:\n%s" % e)
             return

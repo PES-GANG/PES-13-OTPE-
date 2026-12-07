@@ -388,7 +388,16 @@ def extract_team_test(eb):
 
 
 def kitmaker_test():
-    from pes13otpe import kit3d, kitmaker as K
+    from pes13otpe import gamefiles, kit3d, kitmaker as K
+
+    class Src:
+        def __init__(self, squad, base):
+            self.teams = {2360: type("T", (), {"s_idx": squad, "name": lambda s: "CD Palestino"})()}
+            self.kit_base = lambda team: base
+
+    empty, lib = Src(None, None), Src(3, 232)
+    check(K.kit_owner("", [empty, lib], 2360)[0] == 232, "empty EDIT.bin entry skipped for the Libertadores team")
+    check(gamefiles.kit_entry_of(232, False) == ("dt0c.img", 6823), "kit entry of base 232")
     white, black = (255, 255, 255), (0, 0, 0)
     n = K.render_numbers("", {p: (white, black) for p in ("back", "front", "shorts")})
     f = K.render_font("", white, black)

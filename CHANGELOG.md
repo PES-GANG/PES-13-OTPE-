@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.16
+- **Fixed: kits of Libertadores teams did not load from the game files** (CD Palestino: "no kit of its own"). The
+  empty entry the EDIT.bin has for the same team id was read instead of the Libertadores one.
+- *Load from kitserver (GDB)* reads the game files when the team has no kit in the GDB.
+
 ## 0.0.15
 - **Load from the game files (.img)**: the team's own home/away/goalkeeper kit is read from `dt0c.img` / `dt0f.img`
   (no kitserver GDB needed).

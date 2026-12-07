@@ -244,11 +244,21 @@ def install(uni, team_id, team_name, slot, kit, values, numbers=None, font=None,
 
 
 # ------------------------------------------------------------------ the game's own kits
-def game_kit(game, eb, team, slot):
-    """(kit image, "dt0c.img #n") of the team's kit inside the game's .img files. eb: EDIT.bin or Libertadores."""
-    base = gamefiles.kit_base(eb, team, game)
-    if base is None:
-        raise ValueError("%s has no kit of its own in the game files (no kit base)." % team.name())
+def kit_owner(game, sources, team_id):
+    """(kit base, team) of a team. A Libertadores team can also be in the EDIT.bin as an entry with no squad and no
+    kit (CD Palestino, id 2360), so every source is tried, the ones where it has a squad first."""
+    found = [(s, s.teams[team_id]) for s in sources if team_id in s.teams]
+    for src, team in sorted(found, key=lambda st: st[1].s_idx is None):
+        base = gamefiles.kit_base(src, team, game)
+        if base is not None:
+            return base, team
+    name = found[0][1].name() if found else "team %d" % team_id
+    raise ValueError("%s has no kit of its own in the game files (no kit base)." % name)
+
+
+def game_kit(game, sources, team_id, slot):
+    """(kit image, "dt0c.img #n") of the team's kit inside the game's .img files. sources: EDIT.bin, Libertadores."""
+    base = kit_owner(game, sources, team_id)[0]
     img, n = gamefiles.kit_entry_of(base, slot in ("ga", "gb"))
     body = afs.unpack_entry(afs.read_img_entry(gamefiles.img_path(game, img), n))[0]
     items = afs.Container(body).items
