@@ -198,22 +198,47 @@ class FetchWorker(QThread):
             tname = team.name()
             self.progress.emit(i, total, "Fetching %s (%d/%d, %s)..." % (tname, i + 1, total, mode_lbl))
             live = None
+            fm_err = None
             try:
-                # 1. Explicit FotMob link
-                if key in self.links:
-                    fid = self.links[key]["id"]
-                    live = ds.fetch_fotmob_team(fid, use_cache=self.use_cache, lineup_mode=self.lineup_mode)
-                # 2. Try FotMob auto-search (skip national teams unless explicitly linked)
+                lnk = self.links.get(key)
+                # 1. Explicit link (FotMob primary, or explicit Transfermarkt link)
+                if lnk:
+                    if lnk.get("source") == "tm" and lnk.get("slug"):
+                        live = ds.fetch_transfermarkt_team(lnk["slug"], lnk["id"], use_cache=self.use_cache, lineup_mode=self.lineup_mode)
+                    else:
+                        try:
+                            live = ds.fetch_fotmob_team(lnk["id"], use_cache=self.use_cache, lineup_mode=self.lineup_mode)
+                        except Exception as e:
+                            fm_err = e
+                # 2. Primary auto-search: ALWAYS FotMob first (skip national teams unless explicitly linked)
                 elif not team.national():
-                    hit = ds._best_fotmob_match(tname)
-                    if hit is not None:
-                        live = ds.fetch_fotmob_team(hit[0], use_cache=self.use_cache, lineup_mode=self.lineup_mode)
-                        ds.save_link(key, hit[0], hit[1])
-                # 3. Fallback to AI import
-                if live is None and key in self.ai_imports:
+                    try:
+                        hit = ds._best_fotmob_match(tname)
+                        if hit is not None:
+                            live = ds.fetch_fotmob_team(hit[0], use_cache=self.use_cache, lineup_mode=self.lineup_mode)
+                            ds.save_link(key, hit[0], hit[1], source="fotmob")
+                    except Exception as e:
+                        fm_err = e
+
+                # 3. Secondary source: Transfermarkt ONLY when FotMob missed, errored, or returned < 11 players
+                if (live is None or len(live.members) < 11) and not team.national():
+                    try:
+                        self.progress.emit(i, total, "FotMob miss -> trying Transfermarkt for %s (%d/%d)..." % (tname, i + 1, total))
+                        tm_hit = ds._best_tm_match(tname)
+                        if tm_hit is not None:
+                            tm_live = ds.fetch_transfermarkt_team(tm_hit[0], tm_hit[1], use_cache=self.use_cache, lineup_mode=self.lineup_mode)
+                            if tm_live and len(tm_live.members) >= 11:
+                                live = tm_live
+                                if key not in self.links:
+                                    ds.save_link(key, tm_hit[1], tm_hit[2], source="tm", slug=tm_hit[0])
+                    except Exception as e:
+                        if fm_err is None:
+                            fm_err = e
+
+                # 4. Manual AI import fallback
+                if (live is None or not live.members) and key in self.ai_imports:
                     live = self.ai_imports[key]
-                elif live is None:
-                    # Also match AI import by normalized club name
+                elif live is None or not live.members:
                     for ak, asq in self.ai_imports.items():
                         if steal.norm(asq.club_name) == steal.norm(tname):
                             live = asq
@@ -223,7 +248,8 @@ class FetchWorker(QThread):
                 continue
 
             if live is None or not live.members:
-                logs.append("[SKIP] %s: no FotMob match or AI import found." % tname)
+                extra = (" (%s)" % fm_err) if fm_err else ""
+                logs.append("[SKIP] %s: no FotMob, Transfermarkt, or AI import match found%s." % (tname, extra))
                 continue
 
             pl = du.plan_club(
@@ -287,7 +313,7 @@ class DailyTab(QWidget):
         self.club_list = QListWidget()
         b_all = QPushButton("Check visible")
         b_none = QPushButton("Uncheck all")
-        b_link = QPushButton("Link FotMob URL/ID...")
+        b_link = QPushButton("Link FotMob / TM URL...")
         b_prompt = QPushButton("Copy AI Prompt")
         b_import = QPushButton("Import AI JSON...")
 
@@ -476,7 +502,11 @@ class DailyTab(QWidget):
             for k, src, t in items:
                 key = self._team_key(k, t.id)
                 if key in links:
-                    badge = "  [FotMob #%d]" % links[key]["id"]
+                    lnk = links[key]
+                    if lnk.get("source") == "tm":
+                        badge = "  [TM #%d]" % lnk["id"]
+                    else:
+                        badge = "  [FotMob #%d]" % lnk["id"]
                 elif key in ais:
                     badge = "  [AI]"
                 else:
@@ -552,11 +582,18 @@ class DailyTab(QWidget):
         key = it.data(Qt.UserRole)
         k, tid = it.data(Qt.UserRole + 1)
         team = self._source_of(k).teams[tid]
-        cur = ds.load_links().get(key, {}).get("id", "")
+        lnk = ds.load_links().get(key) or {}
+        if lnk.get("source") == "tm" and lnk.get("slug"):
+            cur = "https://www.transfermarkt.com/%s/kader/verein/%d" % (lnk["slug"], lnk["id"])
+        else:
+            cur = str(lnk.get("id", ""))
         text, ok = QInputDialog.getText(
-            self, "Link FotMob club",
-            "FotMob URL or numeric team ID for %s\n(e.g. https://www.fotmob.com/teams/6455/overview/palestino or 6455;\nleave blank to clear):" % team.name(),
-            text=str(cur),
+            self, "Link club (FotMob primary / Transfermarkt secondary)",
+            "Paste a FotMob URL/ID (primary) or Transfermarkt club URL (secondary) for %s\n"
+            "e.g. 6455, https://www.fotmob.com/teams/6455/overview/palestino\n"
+            "or   https://www.transfermarkt.com/cd-palestino/kader/verein/6536\n"
+            "(leave blank to clear):" % team.name(),
+            text=cur,
         )
         if not ok:
             return
@@ -564,11 +601,16 @@ class DailyTab(QWidget):
             ds.save_link(key, None)
             self.fill_clubs()
             return
+        tm = ds.parse_tm_url(text)
+        if tm is not None:
+            ds.save_link(key, tm[1], team.name(), source="tm", slug=tm[0])
+            self.fill_clubs()
+            return
         fid = ds.parse_fotmob_id(text)
         if fid is None:
-            QMessageBox.warning(self, "Daily Updater", "Could not find a FotMob numeric ID in '%s'." % text)
+            QMessageBox.warning(self, "Daily Updater", "Could not find a FotMob ID or Transfermarkt club URL in '%s'." % text)
             return
-        ds.save_link(key, fid, team.name())
+        ds.save_link(key, fid, team.name(), source="fotmob")
         self.fill_clubs()
 
     def copy_ai_prompt(self):

@@ -191,8 +191,9 @@ def _player_key_level(src, pid):
 def _estimate_ovr(member, club_key_avg=76, median_value=0):
     """Estimate realistic PES 2013 key-ability level (64..92) anchored to the club's real PES 2013 level.
 
-    Note: In PES 2013, in-game OVR ~70 requires key positional abilities around 75..78,
-    while youth/unproven reserves (~58..63 OVR) sit around 68..71.
+    Uses the exact same unified pipeline for both FotMob (primary) and Transfermarkt (secondary):
+    performance rating, relative market value, recent starts / bench / minutes, goal+assist production,
+    and realistic age discount for unproven youth reserves.
     """
     base = max(68, min(89, int(club_key_avg)))
     adj = 0.0
@@ -205,25 +206,39 @@ def _estimate_ovr(member, club_key_avg=76, median_value=0):
             # Relative to teammates (avoids penalizing South American/older veterans on a European €10M scale)
             ratio = math.log10(max(member.transfer_value, 25_000) / max(median_value, 25_000))
             adj += max(-4.0, min(4.0, ratio * 4.5))
-            if not member.starts:
+            if not member.starts and member.minutes < 250:
                 adj -= 1.5
         else:
             v = math.log10(max(member.transfer_value, 50_000))
             return int(max(68, min(90, round(70 + (v - 5.0) * 6.0))))
-    elif member.starts:
-        # Regular starter bonus when neither rating nor transfer value is available
-        adj += min(2.0, (member.starts - 3) * 0.8)
+    elif member.starts or member.minutes >= 250:
+        # Regular starter / established contributor when neither rating nor transfer value is available
+        if member.starts:
+            adj += min(2.0, (member.starts - 3) * 0.8)
+        elif member.minutes >= 900:
+            adj += 1.0
     else:
-        # Unrated, 0-value, 0-starts reserve / youth academy player -> clearly below first-team starters (~58..63 OVR)
+        # Unrated, 0-value, 0-starts/low-minutes reserve or youth academy player -> ~56..62 OVR
         adj -= 5.0
         if 15 <= member.age <= 19:
             adj -= 2.0
         elif 20 <= member.age <= 21:
             adj -= 1.0
+
+    # Shared production bonus (goals & assists — works identically for FotMob & Transfermarkt)
+    if member.goals >= 10:
+        adj += 1.0
+    elif member.goals >= 5 or (member.position in ("CB", "LB", "RB") and member.goals >= 3):
+        adj += 0.5
+    if member.assists >= 7:
+        adj += 1.0
+    elif member.assists >= 4:
+        adj += 0.5
+
     return int(max(64, min(92, round(base + adj))))
 
 
-def _build_abilities(pos, key_level):
+def _build_abilities(pos, key_level, member=None, is_captain=False):
     """Generate 26 PES 2013 abilities (editbin.ABIL / doc 02) calibrated for real PES 2013 in-game OVR.
 
     Indices:
@@ -290,6 +305,29 @@ def _build_abilities(pos, key_level):
         bump([1], -16)
         a[25] = 42
         a[5], a[23] = 1, 3
+
+    # Shared real-data specialization (identical for FotMob & Transfermarkt)
+    if member is not None:
+        if member.height_cm >= 186:
+            bump([2, 19, 20], +2)                  # Body balance, Header, Jump
+            bump([7], -1)                          # Explosive power
+        elif 148 <= member.height_cm <= 173:
+            bump([7, 9], +2)                       # Explosive power, Dribble speed
+            bump([2], -1)
+        if member.goals >= 10:
+            bump([0, 14], +3)
+        elif member.goals >= 5:
+            bump([0, 14], +2)
+        elif pos in ("CB", "LB", "RB") and member.goals >= 3:
+            bump([19, 0], +2)
+        if member.assists >= 7:
+            bump([10, 12, 22], +3)
+        elif member.assists >= 4:
+            bump([10, 12, 22], +2)
+        if member.minutes >= 900 or member.starts >= 5:
+            bump([3, 24], +2)                      # Stamina, Mentality
+    if is_captain:
+        bump([21, 24], +2)                         # Teamwork, Mentality
     return a
 
 
@@ -349,10 +387,10 @@ def _select_balanced_bench(rem_members, starters, max_bench):
             counts[_pos_line(m.position)] += 1
 
     def _active_key(m):
-        return (m.starts, m.bench_apps, m.rating > 0, m.rating, m.transfer_value, m.shirt > 0)
+        return (m.starts, m.bench_apps, m.minutes > 0, m.minutes, m.rating > 0, m.rating, m.transfer_value, m.shirt > 0)
 
     def _is_active(m):
-        return bool(m.starts > 0 or m.bench_apps > 0 or m.rating > 0 or m.transfer_value > 0)
+        return bool(m.starts > 0 or m.bench_apps > 0 or m.minutes > 0 or m.rating > 0 or m.transfer_value > 0)
 
     chosen = []
     chosen_ids = set()
@@ -515,7 +553,8 @@ def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_fo
                 play.add(role_pos_idx)
             if pid >= 0 and action != "New player":
                 play |= {k for k in range(len(E.POS)) if src.flag(pid, E.POS_BYTE[k], 7)}
-            ab = _build_abilities(m.position, _estimate_ovr(m, club_avg, median_val))
+            ab = _build_abilities(m.position, _estimate_ovr(m, club_avg, median_val), member=m,
+                                  is_captain=(bool(live.captain) and steal.norm(m.name) == steal.norm(live.captain)))
             p_idx = role_pos_idx if role_pos_idx is not None else reg
             return pes_overall(ab, p_idx, (p_idx in play))
         if pid >= 0:
@@ -674,7 +713,7 @@ def apply_club(plan, eb_for_nations=None):
                 for k in range(len(E.POS)):
                     src.set_flag(pid, E.POS_BYTE[k], 7, k in play)
                 ovr = _estimate_ovr(m, club_avg, median_val)
-                for k, val in enumerate(_build_abilities(m.position, ovr)):
+                for k, val in enumerate(_build_abilities(m.position, ovr, member=m, is_captain=(s.slot == plan.captain_slot))):
                     src.set_ability(pid, k, val)
         if plan.update_formation and s.slot < 11 and s.role in E.POS:
             # Ensure real Starting XI player can play their tactical role without touching their abilities

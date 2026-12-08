@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.43
+
+- **Daily Updater: FotMob (primary) + Transfermarkt (secondary) with unified squad, lineup & ability pipeline**:
+  - **FotMob is always queried first**; **Transfermarkt** is used automatically as secondary fallback when FotMob has no match, errors, or returns an incomplete squad (`< 11` players) — or when explicitly linked via **`Link FotMob / TM URL...`** (accepts FotMob URL/ID or Transfermarkt club URLs like `https://www.transfermarkt.com/.../verein/6536`).
+  - Transfermarkt secondary scraper parses `/leistungsdaten/.../plus/1` (apps, goals, assists, cards, minutes), `/kader/.../plus/1` (real height, preferred foot, market value, official captain), and `/spielplandatum/.../plus/1` + recent match reports (cached 7 days) using the **exact same `Last XI` / `Avg 6 matches`, matchday bench (`subs`), and balanced 32-man squad pipeline** as FotMob.
+  - Unified ability specialization for **both** FotMob and Transfermarkt: factors in goals, assists, height profile (tall physical/aerial vs compact agile), minutes/starts stamina, and captaincy leadership.
+
 ## 0.0.42
 
 - **Daily Updater: balanced bench & reserve selection (slots 12–32)**:

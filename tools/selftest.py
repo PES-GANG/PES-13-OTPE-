@@ -656,6 +656,20 @@ def daily_updater_test():
     check(52 <= ovr_youth <= 63 and ovr_youth < ovr_amf - 8,
           "Daily Updater gives unrated 18yo youth reserves realistic ~56-62 OVR below first-team starters")
 
+    # Transfermarkt secondary source URL & currency/position parsers + unified stat specialization
+    check(ds.parse_tm_url("https://www.transfermarkt.com/cd-palestino/kader/verein/6536/plus/1") == ("cd-palestino", 6536),
+          "Transfermarkt club URL parsed")
+    check(ds.parse_tm_url("tm:deportes-recoleta:61808") == ("deportes-recoleta", 61808),
+          "Transfermarkt shorthand parsed")
+    check(ds._parse_eur_value("€1.50m") == 1_500_000 and ds._parse_eur_value("€250k") == 250_000,
+          "Transfermarkt market values parsed to EUR")
+    tall_scorer = ds.LivePlayer(name="Tall ST", position="ST", height_cm=191, goals=12, assists=1, minutes=1200)
+    short_play = ds.LivePlayer(name="Short AM", position="CAM", height_cm=169, goals=2, assists=8, minutes=1200)
+    ab_t = du._build_abilities("ST", 76, member=tall_scorer, is_captain=True)
+    ab_s = du._build_abilities("CAM", 76, member=short_play)
+    check(ab_t[19] > ab_s[19] and ab_t[14] > ab_s[14] and ab_s[10] > ab_t[10] and ab_s[7] > ab_t[7],
+          "Unified ability builder differentiates height, goals, assists and captaincy for both FotMob and Transfermarkt")
+
 
 if __name__ == "__main__":
     crypt_tests()

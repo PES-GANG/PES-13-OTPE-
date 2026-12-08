@@ -9,6 +9,7 @@ Supports:
 
 from dataclasses import dataclass, field
 import datetime
+import html as _html
 import json
 import os
 import re
@@ -90,6 +91,12 @@ class LivePlayer:
     fotmob_id: int = 0
     starts: int = 0         # Starts in recent matches (used by avg6 mode & bench ordering)
     bench_apps: int = 0     # Matchday bench appearances in recent matches (subs list)
+    goals: int = 0
+    assists: int = 0
+    ycards: int = 0
+    rcards: int = 0
+    appearances: int = 0
+    minutes: int = 0
 
 
 @dataclass
@@ -118,10 +125,13 @@ def load_links():
         return {}
 
 
-def save_link(team_key, fotmob_id, label=""):
+def save_link(team_key, fotmob_id, label="", *, source="fotmob", slug=""):
     links = load_links()
     if fotmob_id:
-        links[str(team_key)] = {"id": int(fotmob_id), "name": label}
+        entry = {"source": source, "id": int(fotmob_id), "name": label}
+        if slug:
+            entry["slug"] = slug
+        links[str(team_key)] = entry
     else:
         links.pop(str(team_key), None)
     with open(_links_path(), "w", encoding="utf-8") as f:
@@ -135,6 +145,21 @@ def parse_fotmob_id(text):
         return int(s)
     m = re.search(r"/teams/(\d+)", s)
     return int(m.group(1)) if m else None
+
+
+def parse_tm_url(text):
+    """Accept a Transfermarkt club URL ('https://www.transfermarkt.com/cd-palestino/kader/verein/6536')
+    or shorthand ('tm:cd-palestino:6536') -> (slug, verein_id) or None."""
+    s = (text or "").strip()
+    m = re.match(r"^tm:([^:]+):(\d+)$", s, flags=re.I)
+    if m:
+        return m.group(1).strip(), int(m.group(2))
+    if "transfermarkt." not in s.lower():
+        return None
+    m = re.search(r"transfermarkt\.[^/]+/([^/]+)/[^/]+/verein/(\d+)", s, flags=re.I)
+    if m:
+        return m.group(1).strip(), int(m.group(2))
+    return None
 
 
 # ------------------------------------------------------------------ FotMob HTTP scraper
@@ -574,10 +599,17 @@ def parse_fotmob_team(data, fotmob_id=0):
                 tval = int(m.get("transferValue") or 0)
             except (TypeError, ValueError):
                 tval = 0
+            def _nz(val):
+                try:
+                    return max(0, int(val or 0))
+                except (TypeError, ValueError):
+                    return 0
             nat = str(m.get("countryName") or m.get("cname") or m.get("ccode") or "").strip()
             members.append(LivePlayer(
                 name=name, position=pos, extra_positions=extra, shirt=shirt, age=age,
                 height_cm=height, nationality=nat, rating=rating, transfer_value=tval, fotmob_id=pid,
+                goals=_nz(m.get("goals")), assists=_nz(m.get("assists")),
+                ycards=_nz(m.get("ycards")), rcards=_nz(m.get("rcards")),
             ))
 
     # Last lineup & formation from overview.lastLineupStats
@@ -619,6 +651,536 @@ def parse_fotmob_team(data, fotmob_id=0):
         source="FotMob",
         source_id=str(fotmob_id),
         formation=formation,
+        starting_xi=xi,
+        captain=captain,
+        squad_complete=len(members) >= 11,
+        members=members,
+    )
+
+
+# ------------------------------------------------------------------ Transfermarkt Secondary Source
+
+TM_POS_MAP = [
+    ("goalkeeper", "GK"), ("portero", "GK"),
+    ("centre-back", "CB"), ("center-back", "CB"), ("defensa central", "CB"),
+    ("left-back", "LB"), ("lateral izquierdo", "LB"),
+    ("right-back", "RB"), ("lateral derecho", "RB"),
+    ("defensive midfield", "CDM"), ("pivote", "CDM"),
+    ("attacking midfield", "CAM"), ("mediocentro ofensivo", "CAM"),
+    ("left midfield", "LM"), ("interior izquierdo", "LM"),
+    ("right midfield", "RM"), ("interior derecho", "RM"),
+    ("central midfield", "CM"), ("mediocentro", "CM"),
+    ("left winger", "LW"), ("extremo izquierdo", "LW"),
+    ("right winger", "RW"), ("extremo derecho", "RW"),
+    ("second striker", "SS"), ("mediapunta", "SS"),
+    ("centre-forward", "ST"), ("center-forward", "ST"), ("striker", "ST"), ("delantero", "ST"),
+    ("defender", "CB"), ("defensa", "CB"),
+    ("midfield", "CM"),
+]
+
+
+def _tm_map_pos(raw):
+    s = (raw or "").strip().lower()
+    for needle, code in TM_POS_MAP:
+        if needle in s:
+            return code
+    return "CM"
+
+
+def _strip_tags(s):
+    return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", s or ""))).strip()
+
+
+def _parse_eur_value(raw):
+    s = (raw or "").strip()
+    if not s or s == "-":
+        return 0
+    low = s.lower()
+    if "r$" in low or "brl" in low:
+        fx = 0.16
+    elif "£" in s or "gbp" in low:
+        fx = 1.17
+    elif "$" in s or "usd" in low:
+        fx = 0.92
+    elif "chf" in low:
+        fx = 1.05
+    elif "€" in s or "eur" in low:
+        fx = 1.0
+    else:
+        return 0
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*(bn|mill\.?|mio\.?|m|th\.?|tsd\.?|mil|k)?", s, flags=re.I)
+    if not m:
+        return 0
+    num = float(m.group(1).replace(",", "."))
+    unit = (m.group(2) or "").rstrip(".").lower()
+    mult = {"bn": 1_000_000_000, "m": 1_000_000, "mill": 1_000_000, "mio": 1_000_000,
+            "k": 1_000, "th": 1_000, "mil": 1_000, "tsd": 1_000}.get(unit, 1)
+    return int(round(num * mult * fx))
+
+
+def _tm_int(raw):
+    d = re.sub(r"[^\d]", "", raw or "")
+    return int(d) if d else 0
+
+
+def _tm_height(raw):
+    s = (raw or "").strip().lower()
+    if "m" not in s:
+        return 0
+    v = _tm_int(s)
+    return v if 148 <= v <= 215 else 0
+
+
+def search_transfermarkt_team(query):
+    """Search Transfermarkt for a club -> [(slug: str, verein_id: int, name: str)]."""
+    q = (query or "").strip()
+    if not q:
+        return []
+    url = "https://www.transfermarkt.com/schnellsuche/ergebnis/schnellsuche?query=%s" % urllib.parse.quote(q)
+    page = _http_get(url, HEADERS_HTML, timeout=20)
+    if "awswaf" in page.lower() or len(page) < 500:
+        return []
+    out, seen = [], set()
+    pat = re.compile(
+        r'title="([^"]+)"[^>]*href="/([^/"]+)/startseite/verein/(\d+)"'
+        r'|href="/([^/"]+)/startseite/verein/(\d+)"[^>]*title="([^"]+)"'
+    )
+    for m in pat.finditer(page):
+        name = _html.unescape((m.group(1) or m.group(6) or "").strip())
+        slug = (m.group(2) or m.group(4) or "").strip()
+        vid = int(m.group(3) or m.group(5) or 0)
+        if not vid or vid in seen or not name:
+            continue
+        # Skip obvious youth/reserve teams unless explicitly asked
+        if re.search(r"\b(u\d{2}|b|ii|reserves|youth|juvenil)\b", name, flags=re.I) and not re.search(r"\b(u\d{2}|b|ii)\b", q, flags=re.I):
+            continue
+        seen.add(vid)
+        out.append((slug, vid, name))
+    return out
+
+
+def _best_tm_match(club_name):
+    """Find best Transfermarkt (slug, verein_id, name) for `club_name`."""
+    queries = [club_name]
+    stripped = re.sub(r"^(c\.?d\.?|c\.?a\.?|f\.?c\.?|s\.?c\.?|a\.?c\.?|u\.?d\.?|r\.?c\.?d\.?|club\s+deportivo|club\s+atletico)\s+",
+                      "", club_name, flags=re.I).strip()
+    if stripped and stripped.lower() != club_name.lower():
+        queries.append(stripped)
+    want = steal.norm(club_name)
+    want_s = steal.norm(stripped)
+    for q in queries:
+        hits = search_transfermarkt_team(q)
+        if not hits:
+            continue
+        for slug, vid, nm in hits:
+            if steal.norm(nm) in (want, want_s):
+                return slug, vid, nm
+        for slug, vid, nm in hits:
+            n = steal.norm(nm)
+            if want_s and (want_s in n or n in want_s):
+                return slug, vid, nm
+        return hits[0]
+    return None
+
+
+def _split_tm_items_rows(page):
+    """Extract outer `<tr class="odd|even">...</tr>` rows from Transfermarkt `<table class="items">`."""
+    m = re.search(r'<table[^>]*class="[^"]*\bitems\b[^"]*"[^>]*>.*?<tbody[^>]*>(.*?)</tbody>', page, flags=re.S)
+    if not m:
+        return []
+    body = m.group(1)
+    # Outer player rows always have class="odd" or class="even"
+    starts = [x.start() for x in re.finditer(r'<tr[^>]*class="[^"]*\b(?:odd|even)\b[^"]*"[^>]*>', body)]
+    rows = []
+    for i, st in enumerate(starts):
+        en = starts[i + 1] if i + 1 < len(starts) else len(body)
+        rows.append(body[st:en])
+    return rows
+
+
+def _direct_tds(row_html):
+    """Split direct top-level `<td>...</td>` cells of an outer `<tr>`, skipping nested inline-table `<td>`s."""
+    cells = []
+    depth = 0
+    cur_start = None
+    for m in re.finditer(r'<(/?)(table|td)\b[^>]*>', row_html, flags=re.I):
+        closing = bool(m.group(1))
+        tag = m.group(2).lower()
+        if tag == "table":
+            depth += -1 if closing else 1
+        elif tag == "td" and depth == 0:
+            if not closing and cur_start is None:
+                cur_start = m.end()
+            elif closing and cur_start is not None:
+                cells.append(row_html[cur_start:m.start()])
+                cur_start = None
+    return cells
+
+
+def _parse_tm_kader(page):
+    """Parse `/kader/verein/<id>/plus/1` -> {norm_name: {height, foot, value, captain, shirt, age, nat, pos, name, pid}}."""
+    out = {}
+    for row in _split_tm_items_rows(page):
+        m_link = re.search(r'<td[^>]*class="[^"]*hauptlink[^"]*"[^>]*>.*?<a[^>]*href="[^"]*/profil/spieler/(\d+)[^"]*"[^>]*>(.*?)</a>', row, flags=re.S)
+        if not m_link:
+            continue
+        pid = int(m_link.group(1))
+        name = _strip_tags(m_link.group(2))
+        if not name:
+            continue
+        nk = steal.norm(name)
+        is_cap = bool(re.search(r'kapitaenicon|title="[^"]*(?:Captain|Capit)', row, flags=re.I))
+        # Position sits in second <tr> of inline-table
+        pos_m = re.findall(r'<table[^>]*class="[^"]*inline-table[^"]*"[^>]*>.*?<tr[^>]*>.*?</tr>.*?<tr[^>]*>(.*?)</tr>', row, flags=re.S)
+        pos = _tm_map_pos(_strip_tags(pos_m[0])) if pos_m else "CM"
+        nat_m = re.search(r'<img[^>]*class="[^"]*flaggenrahmen[^"]*"[^>]*title="([^"]+)"', row)
+        nat = _html.unescape(nat_m.group(1)).strip() if nat_m else ""
+        tds = _direct_tds(row)
+        shirt = _tm_int(_strip_tags(tds[0])) if tds else 0
+        if not 1 <= shirt <= 99:
+            shirt = 0
+        height, foot, val, age = 0, "", 0, 0
+        for cell in tds[2:]:
+            txt = _strip_tags(cell)
+            tl = txt.lower()
+            if not age:
+                am = re.search(r"\((\d{2})\)", txt)
+                if am and 15 <= int(am.group(1)) <= 48:
+                    age = int(am.group(1))
+            if not height:
+                h = _tm_height(txt)
+                if h:
+                    height = h
+                    continue
+            if not foot:
+                if tl in ("left", "izquierdo"):
+                    foot = "Left"
+                    continue
+                if tl in ("right", "derecho"):
+                    foot = "Right"
+                    continue
+                if tl in ("both", "ambidiestro"):
+                    foot = "Both"
+                    continue
+            if ("€" in txt or "£" in txt or "$" in txt or "chf" in tl) and not val:
+                val = _parse_eur_value(txt)
+        out[nk] = {
+            "pid": pid, "name": name, "position": pos, "shirt": shirt, "age": age,
+            "nationality": nat, "height_cm": height, "foot": foot,
+            "transfer_value": val, "captain": is_cap,
+        }
+    return out
+
+
+def _parse_tm_stats(page, kader_map):
+    """Parse `/leistungsdaten/verein/<id>/plus/1` merged with `kader_map` -> (club_name, [LivePlayer], captain, pid_to_name)."""
+    cname_m = re.search(r'<h1[^>]*class="[^"]*data-header__headline-wrapper[^"]*"[^>]*>(.*?)</h1>', page, flags=re.S)
+    club_name = _strip_tags(cname_m.group(1)) if cname_m else ""
+    members, seen, pid_to_name = [], set(), {}
+    captain = ""
+
+    for row in _split_tm_items_rows(page):
+        m_link = re.search(r'<td[^>]*class="[^"]*hauptlink[^"]*"[^>]*>.*?<a[^>]*href="[^"]*/profil/spieler/(\d+)[^"]*"[^>]*>(.*?)</a>', row, flags=re.S)
+        if not m_link:
+            continue
+        pid = int(m_link.group(1))
+        name = _strip_tags(m_link.group(2))
+        if not name:
+            continue
+        nk = steal.norm(name)
+        if nk in seen:
+            continue
+        seen.add(nk)
+        pid_to_name[pid] = name
+
+        pos_m = re.findall(r'<table[^>]*class="[^"]*inline-table[^"]*"[^>]*>.*?<tr[^>]*>.*?</tr>.*?<tr[^>]*>(.*?)</tr>', row, flags=re.S)
+        pos = _tm_map_pos(_strip_tags(pos_m[0])) if pos_m else "CM"
+        nat_m = re.search(r'<img[^>]*class="[^"]*flaggenrahmen[^"]*"[^>]*title="([^"]+)"', row)
+        nat = _html.unescape(nat_m.group(1)).strip() if nat_m else ""
+        tds = _direct_tds(row)
+        shirt = _tm_int(_strip_tags(tds[0])) if tds else 0
+        if not 1 <= shirt <= 99:
+            shirt = 0
+        age = _tm_int(_strip_tags(tds[2])) if len(tds) > 2 else 0
+        if not 15 <= age <= 48:
+            age = 0
+
+        apps = goals = assists = ycards = rcards = mins = 0
+        if len(tds) >= 15:
+            apps = _tm_int(_strip_tags(tds[5]))
+            goals = _tm_int(_strip_tags(tds[6]))
+            assists = _tm_int(_strip_tags(tds[7]))
+            y1 = _tm_int(_strip_tags(tds[8]))
+            y2 = _tm_int(_strip_tags(tds[9]))
+            red = _tm_int(_strip_tags(tds[10]))
+            ycards = y1 + y2
+            rcards = red + y2
+            mins = _tm_int(_strip_tags(tds[14]))
+        else:
+            for c in tds:
+                t = _strip_tags(c)
+                if "'" in t:
+                    mins = _tm_int(t)
+
+        k = kader_map.get(nk) or {}
+        if k.get("captain"):
+            captain = name
+        members.append(LivePlayer(
+            name=name,
+            position=pos or k.get("position", "CM"),
+            shirt=shirt or k.get("shirt", 0),
+            age=age or k.get("age", 0),
+            height_cm=k.get("height_cm", 0),
+            nationality=nat or k.get("nationality", ""),
+            foot=k.get("foot", ""),
+            transfer_value=k.get("transfer_value", 0),
+            goals=goals, assists=assists, ycards=ycards, rcards=rcards,
+            appearances=apps, minutes=mins,
+        ))
+
+    # Add any players present in kader but missing from stats page
+    for nk, k in kader_map.items():
+        if nk in seen:
+            continue
+        seen.add(nk)
+        pid_to_name[k["pid"]] = k["name"]
+        if k.get("captain") and not captain:
+            captain = k["name"]
+        members.append(LivePlayer(
+            name=k["name"], position=k["position"], shirt=k["shirt"], age=k["age"],
+            height_cm=k["height_cm"], nationality=k["nationality"], foot=k["foot"],
+            transfer_value=k["transfer_value"],
+        ))
+    return club_name, members, captain, pid_to_name
+
+
+def _parse_tm_fixtures(page):
+    """Parse `/spielplandatum/verein/<id>/plus/1` -> (modal_formation, [recent_report_paths oldest->newest])."""
+    reports = []
+    forms = []
+    for m in re.finditer(r'<tr[^>]*>(.*?)</tr>', page, flags=re.S):
+        row = m.group(1)
+        rm = re.search(r'href="(/[^"]*?/index/spielbericht/(\d+))"[^>]*>\s*(?:<span[^>]*>)?\s*(\d+\s*:\s*\d+)', row)
+        if not rm:
+            continue
+        path = rm.group(1).split("#")[0]
+        reports.append((rm.group(2), path))
+        fm = re.search(r'>\s*([345]-[1-5]-[1-5](?:-[1-3])?)\b', row)
+        if fm:
+            forms.append(fm.group(1))
+    modal_form = ""
+    if forms:
+        last6 = forms[-6:]
+        cnts = {}
+        for i, f in enumerate(last6):
+            c, _ = cnts.get(f, (0, 0))
+            cnts[f] = (c + 1, i)
+        modal_form = max(cnts.items(), key=lambda kv: (kv[1][0], kv[1][1]))[0]
+    return modal_form, reports[-6:]
+
+
+def _tm_pos_from_coords(top_pct, left_pct):
+    """Map Transfermarkt pitch container `(top%, left%)` (attacking upwards: GK at top~80%) to canonical position."""
+    # depth: 0 = own goal (top~80%), 1 = opponent goal (top~10%)
+    if top_pct >= 72:
+        return "GK"
+    if top_pct >= 54:
+        if left_pct <= 22:
+            return "LB"
+        if left_pct >= 62:
+            return "RB"
+        return "CB"
+    if top_pct >= 38:
+        if left_pct <= 22:
+            return "LM"
+        if left_pct >= 62:
+            return "RM"
+        return "CDM" if top_pct >= 46 else "CM"
+    if top_pct >= 24:
+        if left_pct <= 22:
+            return "LW"
+        if left_pct >= 62:
+            return "RW"
+        return "CAM"
+    if left_pct <= 22:
+        return "LW"
+    if left_pct >= 62:
+        return "RW"
+    return "ST"
+
+
+def _fetch_tm_match_lineup(match_id, path, verein_id, pid_to_name, use_cache=True):
+    """Fetch & cache a Transfermarkt match report lineup for `verein_id` -> {formation, starters, captain, subs}."""
+    cpath = os.path.join(_cache_dir(), "tm_match_%s_%d.json" % (str(match_id), int(verein_id)))
+    if use_cache and os.path.isfile(cpath):
+        try:
+            if time.time() - os.path.getmtime(cpath) < 7 * 24 * 3600:
+                with open(cpath, encoding="utf-8") as f:
+                    return json.load(f)
+        except (OSError, ValueError):
+            pass
+
+    page = _http_get("https://www.transfermarkt.com" + path, HEADERS_HTML, timeout=20)
+    if "awswaf" in page.lower() or len(page) < 1000:
+        return None
+
+    # Find the "Starting Line-up:" block closest after a link to `/verein/<verein_id>`
+    marker = "Starting Line-up:"
+    positions = [m.start() for m in re.finditer(re.escape(marker), page)]
+    target_pos = None
+    for pos in positions:
+        before = page[max(0, pos - 4000):pos]
+        v_hits = re.findall(r"/verein/(\d+)", before)
+        if v_hits and int(v_hits[-1]) == int(verein_id):
+            target_pos = pos
+            break
+    if target_pos is None:
+        return None
+
+    # Slice from this team's Starting Line-up until the next team's box or end
+    next_markers = [p for p in positions if p > target_pos]
+    chunk_end = next_markers[0] if next_markers else min(len(page), target_pos + 35000)
+    chunk = page[target_pos:chunk_end]
+
+    fm = re.search(r"Starting Line-up:\s*([345]-[1-5]-[1-5](?:-[1-3])?)", chunk)
+    formation = fm.group(1) if fm else ""
+
+    # Starters sit in <div class="formation-player-container" style="top: T%; left: L%;">
+    starters = []
+    sub_cut = chunk.find("bench-table")
+    pitch_chunk = chunk[:sub_cut] if sub_cut > 0 else chunk
+    for cm in re.finditer(
+        r'class="formation-player-container"[^>]*style="[^"]*top:\s*([\d.]+)%[^"]*left:\s*([\d.]+)%[^"]*"(.*?)</div>\s*</div>',
+        pitch_chunk, flags=re.S
+    ):
+        top_v, left_v, inner = float(cm.group(1)), float(cm.group(2)), cm.group(3)
+        pm = re.search(r'href="[^"]*/profil/spieler/(\d+)[^"]*"[^>]*>(.*?)</a>', inner, flags=re.S)
+        if not pm:
+            continue
+        pid = int(pm.group(1))
+        name = pid_to_name.get(pid) or _strip_tags(pm.group(2))
+        pos = _tm_pos_from_coords(top_v, left_v)
+        starters.append((name, pos, top_v))
+
+    # Fallback if container regex missed markup variations
+    if len(starters) < 11:
+        starters = []
+        for pm in re.finditer(r'<span class="formation-number-name"[^>]*>\s*<a[^>]*href="[^"]*/profil/spieler/(\d+)[^"]*"[^>]*>(.*?)</a>', pitch_chunk, flags=re.S):
+            pid = int(pm.group(1))
+            name = pid_to_name.get(pid) or _strip_tags(pm.group(2))
+            starters.append((name, "GK" if not starters else "CM", 80.0 if not starters else 50.0))
+
+    if len(starters) < 11:
+        return None
+    # Sort deepest first so GK is index 0
+    starters.sort(key=lambda x: x[2], reverse=True)
+    clean_starters = [(nm, "GK" if i == 0 else p) for i, (nm, p, _) in enumerate(starters[:11])]
+
+    # Subs sit after `bench-table`
+    subs = []
+    if sub_cut > 0:
+        sub_chunk = chunk[sub_cut:sub_cut + 18000]
+        for pm in re.finditer(r'href="[^"]*/profil/spieler/(\d+)[^"]*"[^>]*>(.*?)</a>', sub_chunk, flags=re.S):
+            pid = int(pm.group(1))
+            nm = pid_to_name.get(pid) or _strip_tags(pm.group(2))
+            if nm and nm not in subs:
+                subs.append(nm)
+
+    res = {"formation": formation, "starters": clean_starters, "captain": "", "subs": subs}
+    try:
+        with open(cpath, "w", encoding="utf-8") as f:
+            json.dump(res, f, ensure_ascii=False)
+    except OSError:
+        pass
+    return res
+
+
+def fetch_transfermarkt_team(slug, verein_id, use_cache=True, lineup_mode="avg6"):
+    """Fetch a club's squad, stats, formation, Starting XI & matchday subs from Transfermarkt (secondary source),
+    using the exact same lineup/avg6 aggregation pipeline as FotMob."""
+    cpath = os.path.join(_cache_dir(), "tm_%d.json" % int(verein_id))
+    cached = None
+    if use_cache and os.path.isfile(cpath):
+        try:
+            if time.time() - os.path.getmtime(cpath) < CACHE_TTL:
+                with open(cpath, encoding="utf-8") as f:
+                    cached = json.load(f)
+        except (OSError, ValueError):
+            cached = None
+
+    if cached is None:
+        base = "https://www.transfermarkt.com/%s" % slug
+        stats_html = _http_get("%s/leistungsdaten/verein/%d/plus/1" % (base, int(verein_id)), HEADERS_HTML, timeout=25)
+        if "awswaf" in stats_html.lower() or len(stats_html) < 1000:
+            raise ValueError("Transfermarkt blocked request (WAF) for %s" % slug)
+        try:
+            kader_html = _http_get("%s/kader/verein/%d/plus/1" % (base, int(verein_id)), HEADERS_HTML, timeout=25)
+        except Exception:
+            kader_html = ""
+        try:
+            fix_html = _http_get("%s/spielplandatum/verein/%d/plus/1" % (base, int(verein_id)), HEADERS_HTML, timeout=25)
+        except Exception:
+            fix_html = ""
+        kader_map = _parse_tm_kader(kader_html) if kader_html else {}
+        club_name, members, captain, pid_to_name = _parse_tm_stats(stats_html, kader_map)
+        modal_form, reports = _parse_tm_fixtures(fix_html) if fix_html else ("", [])
+        cached = {
+            "club_name": club_name or slug.replace("-", " ").title(),
+            "captain": captain,
+            "modal_form": modal_form,
+            "reports": reports,
+            "pid_to_name": {str(k): v for k, v in pid_to_name.items()},
+            "members": [m.__dict__ for m in members],
+        }
+        try:
+            with open(cpath, "w", encoding="utf-8") as f:
+                json.dump(cached, f, ensure_ascii=False)
+        except OSError:
+            pass
+
+    members = [LivePlayer(**d) for d in cached.get("members", [])]
+    pid_to_name = {int(k): v for k, v in (cached.get("pid_to_name") or {}).items()}
+    reports = cached.get("reports") or []
+    want_reports = reports[-6:] if lineup_mode == "avg6" else reports[-1:]
+
+    match_lineups = []
+    for mid, path in want_reports:
+        try:
+            ml = _fetch_tm_match_lineup(mid, path, verein_id, pid_to_name, use_cache=use_cache)
+            if ml:
+                match_lineups.append(ml)
+        except Exception:
+            continue
+
+    formation = cached.get("modal_form") or ""
+    captain = cached.get("captain") or ""
+    xi = []
+    if match_lineups:
+        fmt, xi, cap, starts_map, bench_map = _build_avg_lineup(match_lineups, members)
+        if fmt:
+            formation = fmt
+        if cap and not captain:
+            captain = cap
+        for mem in members:
+            nk = steal.norm(mem.name)
+            mem.starts = starts_map.get(nk, 0)
+            mem.bench_apps = bench_map.get(nk, 0)
+        src_lbl = ("Transfermarkt (Avg %d matches)" % len(match_lineups)) if lineup_mode == "avg6" else "Transfermarkt (Last XI)"
+    else:
+        # Fallback: pick top GK + top 10 outfield by season minutes (same balanced shape)
+        gks = sorted((m for m in members if m.position == "GK"), key=lambda m: (m.minutes, m.appearances, m.transfer_value), reverse=True)
+        out = sorted((m for m in members if m.position != "GK"), key=lambda m: (m.minutes, m.appearances, m.transfer_value), reverse=True)
+        if gks:
+            xi.append((gks[0].name, "GK"))
+        for m in out[:10]:
+            xi.append((m.name, m.position))
+        src_lbl = "Transfermarkt"
+
+    return LiveSquad(
+        club_name=cached.get("club_name") or slug,
+        source=src_lbl,
+        source_id="tm:%s:%d" % (slug, int(verein_id)),
+        formation=formation or "4-2-3-1",
         starting_xi=xi,
         captain=captain,
         squad_complete=len(members) >= 11,
