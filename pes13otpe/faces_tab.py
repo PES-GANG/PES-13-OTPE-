@@ -105,7 +105,7 @@ class FacesTab(QWidget):
         self.info.setWordWrap(True)
         b_face, b_hair, b_clear = (QPushButton("Save this face .bin..."), QPushButton("Save this hair .bin..."),
                                    QPushButton("Clear"))
-        b_gen = QPushButton("Face Generator (from photo)...")
+        b_gen = QPushButton("Send this head to Face Maker ->")
         row = QHBoxLayout()
         for b in (b_face, b_hair, b_clear):
             row.addWidget(b)
@@ -116,9 +116,21 @@ class FacesTab(QWidget):
         right.addWidget(b_gen)
         right.addWidget(self.info)
         right.addStretch(1)
-        h = QHBoxLayout(self)
-        h.addLayout(left, 1)
-        h.addLayout(right, 1)
+
+        browse_page = QWidget()
+        bh = QHBoxLayout(browse_page)
+        bh.addLayout(left, 1)
+        bh.addLayout(right, 1)
+
+        self.maker = facemaker_dialog.FaceMakerPanel(main, self)
+        self.maker.installed.connect(self.fill_gdb)
+
+        self.subtabs = QTabWidget()
+        self.subtabs.addTab(browse_page, "Browse faces")
+        self.subtabs.addTab(self.maker, "Face Maker")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.subtabs)
 
         b_gdb.clicked.connect(self.fill_gdb)
         b_scan.clicked.connect(self.scan)
@@ -126,7 +138,7 @@ class FacesTab(QWidget):
         b_face.clicked.connect(lambda: self.save(self.face, "face.bin"))
         b_hair.clicked.connect(lambda: self.save(self.hair, "hair.bin"))
         b_clear.clicked.connect(self.clear)
-        b_gen.clicked.connect(self.open_generator)
+        b_gen.clicked.connect(self.send_to_maker)
         self.filter.textChanged.connect(self.apply_filter)
         self.game_filter.textChanged.connect(self.apply_filter)
         self.named_only.toggled.connect(lambda _: self.fill_game(self.rows))
@@ -142,11 +154,13 @@ class FacesTab(QWidget):
     def showEvent(self, e):
         super().showEvent(e)
         folder = self.main.gdb_field.text()
-        if (folder, id(self.main.eb)) != getattr(self, "seen", None):
-            self.seen = (folder, id(self.main.eb))
+        sig = (folder, id(self.main.eb), len(getattr(self.main, "libs", [])))
+        if sig != getattr(self, "seen", None):
+            self.seen = sig
             self.face_owners, self.hair_owners, self.player_names = faces13.all_face_owners(self.main.eb, self.game())
             self.fill_gdb()
             self.fill_game(faces13.read_index(self.game()) if self.game() else [])
+            self.maker.refresh_sources()
 
     def player_name(self, pid):
         if pid in self.player_names:
@@ -306,29 +320,20 @@ class FacesTab(QWidget):
             return
         self.show_head(" ".join(notes))
 
-    def open_generator(self):
+    def send_to_maker(self):
         if not self.face:
             QMessageBox.information(
-                self, "Face Generator",
-                "Select any template face first (from Game files, Kitserver GDB, or Open a face/hair .bin)."
+                self, "Face Maker",
+                "Select a face first, or switch directly to the Face Maker tab to pick any player from a team."
             )
             return
-        try:
-            dlg = facemaker_dialog.FaceMakerDialog(
-                self, self.face, self.hair,
-                gdb_folder=self.main.gdb_field.text(),
-                default_pid=self.selected_pid,
-                default_name=self.selected_name,
-            )
-        except Exception as e:
-            QMessageBox.warning(self, "Face Generator", str(e))
-            return
-        if dlg.exec() == facemaker_dialog.FaceMakerDialog.Accepted and dlg.result_bin:
-            self.put("face", dlg.result_bin, "file")
-            if self.hair:
-                self.hair_source = "file"
-            self.show_head("Loaded generated face.")
-        self.fill_gdb()
+        self.maker.set_template(
+            self.face, self.hair,
+            pid=self.selected_pid or None,
+            name=self.selected_name or None,
+            note="Using template head from Browse faces.",
+        )
+        self.subtabs.setCurrentWidget(self.maker)
 
     def open_bin(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Face and/or hair", self.main.gdb_field.text(), "BIN (*.bin)")

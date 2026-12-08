@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.27
+
+- **Faces: Face Maker is now a dedicated tab inside Faces** (`Browse faces` | `Face Maker`).
+- **Team & player picker in Face Maker**: choose any team from the active `EDIT.bin` and Copa Libertadores databases in the selected game folder, pick any player from its squad (showing `[GDB]`, `[Preset]` or `[Base]` face status), and their Player ID, Name, and current 3D head + hair template load automatically.
+
 ## 0.0.26
 
 - **Faces: upgraded 3D studio renderer** — perspective camera, real KTMDL vertex normals, 3-point studio lighting (wrap diffuse + cool fill + rim + subtle specular), bilinear texture filtering, 2-pass smooth alpha-blended hair fringes, 2× supersampled anti-aliasing, and full 2-axis orbit (yaw/pitch) + scroll-wheel zoom + double-click reset.
