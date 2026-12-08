@@ -153,6 +153,35 @@ def _nation_map(eb):
     return out
 
 
+# PES 2013 positional Overall Rating weights over editbin.ABIL indices (0..25, skipping 5/16/23)
+PES_OVR_WEIGHTS = {
+    0:  {25: 0.42, 6: 0.22, 20: 0.14, 1: 0.08, 2: 0.08, 24: 0.06},  # GK
+    1:  {1: 0.28, 2: 0.16, 6: 0.14, 19: 0.10, 20: 0.10, 4: 0.08, 24: 0.07, 21: 0.07},  # CWP
+    2:  {1: 0.28, 2: 0.16, 6: 0.14, 19: 0.12, 20: 0.12, 4: 0.07, 24: 0.06, 3: 0.05},   # CB
+    3:  {1: 0.14, 3: 0.16, 4: 0.16, 7: 0.12, 6: 0.10, 12: 0.10, 9: 0.08, 10: 0.07, 21: 0.07},  # LB
+    4:  {1: 0.14, 3: 0.16, 4: 0.16, 7: 0.12, 6: 0.10, 12: 0.10, 9: 0.08, 10: 0.07, 21: 0.07},  # RB
+    5:  {1: 0.18, 2: 0.12, 3: 0.14, 6: 0.10, 10: 0.14, 12: 0.10, 21: 0.10, 22: 0.06, 24: 0.06},  # DMF
+    6:  {3: 0.14, 10: 0.16, 11: 0.08, 12: 0.12, 21: 0.12, 22: 0.12, 6: 0.08, 8: 0.08, 1: 0.05, 0: 0.05},  # CMF
+    7:  {4: 0.15, 7: 0.14, 3: 0.12, 8: 0.12, 9: 0.12, 12: 0.11, 22: 0.10, 10: 0.08, 0: 0.06},  # LMF
+    8:  {4: 0.15, 7: 0.14, 3: 0.12, 8: 0.12, 9: 0.12, 12: 0.11, 22: 0.10, 10: 0.08, 0: 0.06},  # RMF
+    9:  {0: 0.14, 10: 0.14, 22: 0.14, 8: 0.12, 6: 0.10, 7: 0.10, 12: 0.08, 14: 0.08, 21: 0.06, 11: 0.04},  # AMF
+    10: {0: 0.12, 4: 0.16, 7: 0.16, 8: 0.14, 9: 0.14, 22: 0.10, 14: 0.08, 12: 0.05, 6: 0.05},  # LWF
+    11: {0: 0.12, 4: 0.16, 7: 0.16, 8: 0.14, 9: 0.14, 22: 0.10, 14: 0.08, 12: 0.05, 6: 0.05},  # RWF
+    12: {0: 0.18, 14: 0.14, 8: 0.12, 22: 0.12, 7: 0.12, 6: 0.10, 4: 0.08, 10: 0.08, 15: 0.06},  # SS
+    13: {0: 0.22, 14: 0.20, 6: 0.14, 15: 0.10, 7: 0.08, 4: 0.08, 19: 0.06, 2: 0.06, 22: 0.06},  # CF
+}
+
+
+def pes_overall(abilities, pos_idx, can_play=True):
+    """Estimate the PES 2013 in-game Overall Rating (40..99) at position `pos_idx` (0..13)."""
+    w = PES_OVR_WEIGHTS.get(pos_idx, PES_OVR_WEIGHTS[6])
+    raw = sum(abilities[k] * wt for k, wt in w.items())
+    ovr = (80.0 - (80.0 - raw) * 2.0) if raw <= 80.0 else (80.0 + (raw - 80.0) * 1.15)
+    if not can_play:
+        ovr -= 16.0
+    return int(max(40, min(99, round(ovr))))
+
+
 def _player_key_level(src, pid):
     """Average of a PES 2013 player's top 8 non-awareness abilities (matches PES 2013 real OVR + ~4..6)."""
     vals = sorted((src.ability(pid, k) for k in range(26) if k not in (5, 16, 23)), reverse=True)
@@ -265,6 +294,7 @@ class PlannedSlot:
     from_club: str          # previous club name if transferred in
     new_pid: int = 0        # allocated free-agent pid if match_pid < 0
     action: str = ""        # "Keep", "Transfer in", "New player"
+    ovr: int = 0            # Estimated PES 2013 in-game Overall Rating (at pitch role for 0..10, reg_pos for bench)
 
 
 @dataclass
@@ -376,6 +406,30 @@ def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_fo
             break
         ordered.append(m)
 
+    # Club baseline for computing post-update OVR previews (matches apply_club)
+    cur_keys = [_player_key_level(src, p) for p, _ in cur_sq if p]
+    club_avg = max(74, sum(cur_keys) // len(cur_keys)) if cur_keys else 76
+    tvals = sorted(m.transfer_value for m in ordered[:E.SLOTS] if m.transfer_value > 0)
+    median_val = tvals[len(tvals) // 2] if tvals else 0
+
+    def _slot_ovr(slot_i, role_lbl, m, pid, action):
+        role_pos_idx = E.POS.index(role_lbl) if (slot_i < 11 and role_lbl in E.POS) else None
+        if m is not None and (action == "New player" or update_stats):
+            reg = POS_TO_REG.get(m.position, 6)
+            play = {reg} | {POS_TO_REG[ep] for ep in m.extra_positions if ep in POS_TO_REG}
+            if pid >= 0 and action != "New player":
+                play |= {k for k in range(len(E.POS)) if src.flag(pid, E.POS_BYTE[k], 7)}
+            ab = _build_abilities(m.position, _estimate_ovr(m, club_avg, median_val))
+            p_idx = role_pos_idx if role_pos_idx is not None else reg
+            return pes_overall(ab, p_idx, (p_idx in play))
+        if pid >= 0:
+            ab = [src.ability(pid, k) for k in range(26)]
+            reg = src.get(pid, "reg_pos")
+            p_idx = role_pos_idx if role_pos_idx is not None else reg
+            can = (p_idx == reg) or bool(src.flag(pid, E.POS_BYTE[p_idx], 7))
+            return pes_overall(ab, p_idx, can)
+        return 0
+
     # Match each ordered LivePlayer to current squad -> global EDIT.bin -> free agent slot
     claimed = set(reserved)
     used_shirts = set()
@@ -423,6 +477,7 @@ def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_fo
             slot=slot_i, role=role_lbl, member=m, shirt=sh,
             match_pid=pid, match_name=match_name, from_club=from_club,
             new_pid=new_pid, action=action,
+            ovr=_slot_ovr(slot_i, role_lbl, m, pid, action),
         ))
 
     # Players currently in the club who are NOT in the live squad
@@ -437,6 +492,7 @@ def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_fo
                     slot=len(slots), role="Sub", member=None, shirt=sh,
                     match_pid=p, match_name=src.player_name(p), from_club="",
                     new_pid=0, action="Retained",
+                    ovr=_slot_ovr(len(slots), "Sub", None, p, "Retained"),
                 ))
                 claimed.add(p)
     for p, _ in cur_sq:

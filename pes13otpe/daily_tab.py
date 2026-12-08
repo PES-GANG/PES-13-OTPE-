@@ -82,7 +82,7 @@ class PitchWidget(QWidget):
         else:
             coords += [(d, x) for _, d, x in du.FORMATION_SPECS["4-2-3-1"][1:]]
 
-        # Header: club name & source
+        # Header: club name & source (left) + XI average OVR (right)
         hdr_f = QFont()
         hdr_f.setBold(True)
         hdr_f.setPointSize(9)
@@ -90,6 +90,11 @@ class PitchWidget(QWidget):
         p.setPen(QColor(255, 255, 255, 235))
         p.drawText(QRectF(m + 8, m + 4, pw - 16, 20), Qt.AlignLeft | Qt.AlignVCenter,
                    "%s  (%s)" % (pl.team.name(), pl.live.source))
+        xi_ovrs = [s.ovr for s in pl.slots[:11] if s.ovr]
+        if xi_ovrs:
+            p.setPen(QColor(255, 240, 150, 240))
+            p.drawText(QRectF(m + 8, m + 4, pw - 16, 20), Qt.AlignRight | Qt.AlignVCenter,
+                       "XI Avg: %d" % round(sum(xi_ovrs) / len(xi_ovrs)))
 
         # Formation label bottom-right (just like PES 2013!)
         if pl.live.formation:
@@ -129,23 +134,36 @@ class PitchWidget(QWidget):
             p.setPen(Qt.white)
             p.drawText(rect, Qt.AlignCenter, s.role)
 
-            # Shirt number above badge
-            p.setFont(name_f)
-            num_s = "#%d" % s.shirt if s.shirt else ""
+            # OVR rating prominently above badge (like PES 2013 tactical screen)
+            ovr_f = QFont()
+            ovr_f.setBold(True)
+            ovr_f.setPointSize(9)
+            p.setFont(ovr_f)
+            ovr_s = str(s.ovr) if s.ovr else ""
             if i == pl.captain_slot:
-                num_s = "C " + num_s
-            p.setPen(QColor(0, 0, 0, 200))
-            p.drawText(QRectF(px - 36, py - 21, 72, 14), Qt.AlignCenter, num_s)
-            p.setPen(QColor(255, 235, 90) if i == pl.captain_slot else Qt.white)
-            p.drawText(QRectF(px - 37, py - 22, 72, 14), Qt.AlignCenter, num_s)
-
-            # Player surname/name below badge
-            raw_nm = s.member.name if s.member else s.match_name
-            short = raw_nm if len(raw_nm) <= 16 else (raw_nm.split()[-1] if raw_nm.split() else raw_nm[:15])
+                ovr_s = "C " + ovr_s
             p.setPen(QColor(0, 0, 0, 210))
-            p.drawText(QRectF(px - 54, py + 9, 108, 15), Qt.AlignCenter, short)
+            p.drawText(QRectF(px - 36, py - 22, 72, 15), Qt.AlignCenter, ovr_s)
+            if i == pl.captain_slot:
+                ovr_col = QColor(255, 235, 90)
+            elif s.ovr and s.ovr < 55:
+                ovr_col = QColor(255, 130, 110)
+            elif s.ovr and s.ovr >= 75:
+                ovr_col = QColor(170, 255, 160)
+            else:
+                ovr_col = Qt.white
+            p.setPen(ovr_col)
+            p.drawText(QRectF(px - 37, py - 23, 72, 15), Qt.AlignCenter, ovr_s)
+
+            # Shirt number + player surname/name below badge
+            p.setFont(name_f)
+            raw_nm = s.member.name if s.member else s.match_name
+            short = raw_nm if len(raw_nm) <= 15 else (raw_nm.split()[-1] if raw_nm.split() else raw_nm[:14])
+            lbl = ("#%d %s" % (s.shirt, short)) if s.shirt else short
+            p.setPen(QColor(0, 0, 0, 210))
+            p.drawText(QRectF(px - 60, py + 9, 120, 15), Qt.AlignCenter, lbl)
             p.setPen(Qt.white)
-            p.drawText(QRectF(px - 55, py + 8, 108, 15), Qt.AlignCenter, short)
+            p.drawText(QRectF(px - 61, py + 8, 120, 15), Qt.AlignCenter, lbl)
 
         p.end()
 
@@ -351,8 +369,8 @@ class DailyTab(QWidget):
         body_p.addWidget(self.pitch, 1)
         pv.addLayout(body_p, 1)
 
-        self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(["Club", "Slot", "Role", "Player", "No.", "Age", "Action"])
+        self.table = QTableWidget(0, 8)
+        self.table.setHorizontalHeaderLabels(["Club", "Slot", "Role", "OVR", "Player", "No.", "Age", "Action"])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
 
@@ -633,8 +651,9 @@ class DailyTab(QWidget):
         for s in pl.slots[11:]:
             nm = s.member.name if s.member else s.match_name
             pos = s.member.position if s.member else "Sub"
+            ovr_s = ("%2d" % s.ovr) if s.ovr else "--"
             tag = " [NEW]" if s.action == "New player" else (" [IN]" if s.action == "Transfer in" else "")
-            self.bench_list.addItem("#%2d  %-3s  %s%s" % (s.shirt, pos, nm, tag))
+            self.bench_list.addItem("%s  #%2d %-3s %s%s" % (ovr_s, s.shirt, pos, nm, tag))
         if pl.released:
             self.bench_list.addItem("── Released (%d) ──" % len(pl.released))
             for _, rname in pl.released:
@@ -652,7 +671,9 @@ class DailyTab(QWidget):
         self.preview_club.blockSignals(True)
         self.preview_club.clear()
         for pl in plans:
-            self.preview_club.addItem("%s (%s)" % (pl.team.name(), pl.live.formation or "current"))
+            xi_ovrs = [s.ovr for s in pl.slots[:11] if s.ovr]
+            avg_s = (" · XI avg %d" % round(sum(xi_ovrs) / len(xi_ovrs))) if xi_ovrs else ""
+            self.preview_club.addItem("%s (%s%s)" % (pl.team.name(), pl.live.formation or "current", avg_s))
         self.preview_club.blockSignals(False)
         self._show_pitch_index(0 if plans else -1)
 
@@ -661,14 +682,15 @@ class DailyTab(QWidget):
             for s in pl.slots:
                 nm = s.member.name if s.member else s.match_name
                 age = str(s.member.age) if (s.member and s.member.age) else "-"
+                ovr_s = str(s.ovr) if s.ovr else "-"
                 act = s.action
                 if s.action == "Transfer in" and s.from_club:
                     act = "Transfer in (from %s)" % s.from_club
                 elif s.action == "New player" and s.new_pid:
                     act = "New player (ID %d)" % s.new_pid
-                rows.append((pl.team.name(), str(s.slot + 1), s.role, nm, str(s.shirt), age, act))
+                rows.append((pl.team.name(), str(s.slot + 1), s.role, ovr_s, nm, str(s.shirt), age, act))
             for pid, rname in pl.released:
-                rows.append((pl.team.name(), "-", "-", rname, "-", "-", "Released (ID %d)" % pid))
+                rows.append((pl.team.name(), "-", "-", "-", rname, "-", "-", "Released (ID %d)" % pid))
 
         self.table.setRowCount(len(rows))
         for r, vals in enumerate(rows):

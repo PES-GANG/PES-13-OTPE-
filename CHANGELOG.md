@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.40
+
+- **Daily Updater: PES 2013 Overall Rating (OVR) preview for every player**:
+  - Computes each player's PES 2013 positional OVR (`pes_overall()`, evaluated at their pitch role for the 11 starters and at their registered position for bench players, including out-of-position drops).
+  - Shows **OVR** right above every starter's role badge on the **Tactical Pitch** (just like PES 2013, plus `XI Avg` in the top-right and colour highlighting for `>= 75` and `< 55`), on every row of the **Bench** list, and in a dedicated **`OVR`** column in the **Changes Table**.
+
 ## 0.0.39
 
 - **Fixed Daily Updater stats estimation causing ~45 in-game OVR** (e.g., Joe Abrigo):

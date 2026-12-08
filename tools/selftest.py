@@ -633,6 +633,10 @@ def daily_updater_test():
     ab_cam = du._build_abilities("CAM", du._estimate_ovr(vet, club_key_avg=76, median_value=180_000))
     check(ab_cam[0] >= 74 and ab_cam[10] >= 74 and ab_cam[22] >= 74 and ab_cam[5] == 1 and ab_cam[16] == 0 and ab_cam[23] == 3,
           "Daily Updater CAM abilities keep real PES 2013 key stats (Attack, Short pass, Technique >= 74)")
+    ovr_amf = du.pes_overall(ab_cam, 9, can_play=True)
+    ovr_oop = du.pes_overall(ab_cam, 2, can_play=False)
+    check(68 <= ovr_amf <= 82 and ovr_oop < ovr_amf - 15 and all(s.ovr > 0 for s in pl.slots),
+          "Daily Updater computes PES 2013 positional OVR preview for starters and bench")
 
 
 if __name__ == "__main__":
