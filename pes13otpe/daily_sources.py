@@ -89,6 +89,7 @@ class LivePlayer:
     transfer_value: int = 0
     fotmob_id: int = 0
     starts: int = 0         # Starts in recent matches (used by avg6 mode & bench ordering)
+    bench_apps: int = 0     # Matchday bench appearances in recent matches (subs list)
 
 
 @dataclass
@@ -300,7 +301,13 @@ def _fetch_fotmob_match_lineup(match_id, page_url, fotmob_id, use_cache=True):
             captain = sn
     if len(starters) < 11:
         return None
-    return {"formation": formation, "starters": starters[:11], "captain": captain}
+    subs = []
+    for st in (team_obj.get("subs") or []):
+        if isinstance(st, dict):
+            sn = str(st.get("name") or "").strip()
+            if sn:
+                subs.append(sn)
+    return {"formation": formation, "starters": starters[:11], "captain": captain, "subs": subs}
 
 
 # Canonical slot compatibility per formation for _build_avg_lineup (GK + 10 outfield slots)
@@ -337,12 +344,14 @@ _SLOT_COMPAT = {
 
 
 def _build_avg_lineup(match_lineups, members):
-    """Aggregate up to N recent match lineups (oldest -> newest) into (formation, starting_xi, captain, starts_by_norm)."""
+    """Aggregate up to N recent match lineups (oldest -> newest) into
+    (formation, starting_xi, captain, starts_by_norm, bench_by_norm)."""
     if not match_lineups:
-        return "", [], "", {}
+        return "", [], "", {}, {}
     form_counts = {}
     cap_counts = {}
     player_starts = {}
+    player_bench = {}
     player_recency = {}
     player_display = {}
     player_pos_counts = {}
@@ -368,6 +377,10 @@ def _build_avg_lineup(match_lineups, members):
             pc = player_pos_counts.setdefault(nk, {})
             pos = "GK" if idx == 0 else sp
             pc[pos] = pc.get(pos, 0) + 1
+        for sn in (ml.get("subs") or []):
+            nk = steal.norm(sn)
+            if nk:
+                player_bench[nk] = player_bench.get(nk, 0) + 1
 
     formation = max(form_counts.items(), key=lambda kv: (kv[1][0], kv[1][1]))[0] if form_counts else ""
     captain = max(cap_counts.values(), key=lambda v: (v[0], v[1]))[2] if cap_counts else ""
@@ -423,7 +436,7 @@ def _build_avg_lineup(match_lineups, members):
         used.add(best)
 
     starting_xi = [p for p in picked if p is not None]
-    return formation, starting_xi, captain, player_starts
+    return formation, starting_xi, captain, player_starts, player_bench
 
 
 def fetch_fotmob_team(fotmob_id, use_cache=True, lineup_mode="last"):
@@ -481,7 +494,7 @@ def fetch_fotmob_team(fotmob_id, use_cache=True, lineup_mode="last"):
             except Exception:
                 continue
         if match_lineups:
-            fmt, xi, cap, starts_map = _build_avg_lineup(match_lineups, sq.members)
+            fmt, xi, cap, starts_map, bench_map = _build_avg_lineup(match_lineups, sq.members)
             if fmt:
                 sq.formation = fmt
             if xi:
@@ -489,7 +502,9 @@ def fetch_fotmob_team(fotmob_id, use_cache=True, lineup_mode="last"):
             if cap:
                 sq.captain = cap
             for mem in sq.members:
-                mem.starts = starts_map.get(steal.norm(mem.name), 0)
+                nk = steal.norm(mem.name)
+                mem.starts = starts_map.get(nk, 0)
+                mem.bench_apps = bench_map.get(nk, 0)
             sq.source = "FotMob (Avg %d matches)" % len(match_lineups)
         else:
             sq.source = "FotMob (Last XI)"

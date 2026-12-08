@@ -322,6 +322,94 @@ class ClubUpdatePlan:
     release_missing: bool = False
 
 
+def _pos_line(pos):
+    if pos == "GK":
+        return "GK"
+    if pos in ("CB", "LB", "RB"):
+        return "DEF"
+    if pos in ("CDM", "CM", "CAM", "LM", "RM"):
+        return "MID"
+    return "FWD"
+
+
+def _select_balanced_bench(rem_members, starters, max_bench):
+    """Select and order up to `max_bench` bench/reserve players (slots 12..32):
+      1. Best backup GK in slot 12 (so the 7-man PES 2013 matchday bench always has a keeper).
+      2. Active/proven squad players (recent starts, matchday bench appearances, rating, or market value),
+         capping total GKs in the 32-man squad at 3.
+      3. Remaining youth/reserve players distributed round-robin across DEF/MID/FWD (and 3rd GK if needed)
+         favoring whichever line currently has the fewest players in the squad.
+    """
+    if max_bench <= 0 or not rem_members:
+        return []
+
+    counts = {"GK": 0, "DEF": 0, "MID": 0, "FWD": 0}
+    for m in starters:
+        if m is not None:
+            counts[_pos_line(m.position)] += 1
+
+    def _active_key(m):
+        return (m.starts, m.bench_apps, m.rating > 0, m.rating, m.transfer_value, m.shirt > 0)
+
+    def _is_active(m):
+        return bool(m.starts > 0 or m.bench_apps > 0 or m.rating > 0 or m.transfer_value > 0)
+
+    chosen = []
+    chosen_ids = set()
+
+    def _add(m):
+        chosen.append(m)
+        chosen_ids.add(id(m))
+        counts[_pos_line(m.position)] += 1
+
+    # 1. Backup GK in slot 12 (matchday bench keeper)
+    gks = sorted((m for m in rem_members if m.position == "GK"), key=_active_key, reverse=True)
+    if gks and len(chosen) < max_bench:
+        _add(gks[0])
+
+    # 2. All other active/proven first-team players (starts, matchday subs, rating, or transfer value)
+    #    Keep at most 3 GKs in the whole 32-man squad (unless we run out of outfield players later)
+    active_out = sorted(
+        (m for m in rem_members if id(m) not in chosen_ids and _is_active(m)),
+        key=_active_key,
+        reverse=True,
+    )
+    for m in active_out:
+        if len(chosen) >= max_bench:
+            break
+        if m.position == "GK" and counts["GK"] >= 3:
+            continue
+        _add(m)
+
+    # 3. Fill remaining reserve/youth slots balanced across lines (never 4 GKs & 0 forwards!)
+    leftover = [m for m in rem_members if id(m) not in chosen_ids]
+    if leftover and len(chosen) < max_bench:
+        buckets = {"GK": [], "DEF": [], "MID": [], "FWD": []}
+        for m in leftover:
+            buckets[_pos_line(m.position)].append(m)
+        # Within each line: prefer players with shirt numbers, slightly older/closer to first team, then lower shirt
+        for ln in buckets:
+            buckets[ln].sort(key=lambda m: (m.shirt > 0, m.age if m.age else 18, -m.shirt if m.shirt else -99), reverse=True)
+
+        # Ensure a 3rd GK if we only have 2 and still have >= 4 reserve spots left
+        if counts["GK"] < 3 and buckets["GK"] and (max_bench - len(chosen)) >= 4:
+            _add(buckets["GK"].pop(0))
+
+        # Round-robin across DEF / MID / FWD, always picking from the line with the fewest players in the squad
+        while len(chosen) < max_bench:
+            avail_lines = [ln for ln in ("DEF", "MID", "FWD") if buckets[ln]]
+            if not avail_lines:
+                break
+            best_ln = min(avail_lines, key=lambda ln: counts[ln])
+            _add(buckets[best_ln].pop(0))
+
+        # Final fallback if total squad still < 32 and only extra GKs remain
+        while len(chosen) < max_bench and buckets["GK"]:
+            _add(buckets["GK"].pop(0))
+
+    return chosen
+
+
 def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_formation=True,
               release_missing=False, reserved=None):
     """Build a dry-run ClubUpdatePlan for `team` from `live` (LiveSquad) without modifying `src`."""
@@ -408,13 +496,9 @@ def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_fo
     for m in starters:
         if m is not None:
             ordered.append(m)
-    # Sort bench players so regular starters & rated first-team players come before unrated youth players
-    bench = [m for idx, m in enumerate(live.members) if idx not in used_m]
-    bench.sort(key=lambda m: (m.starts, m.rating > 0, m.rating, m.transfer_value, m.shirt > 0), reverse=True)
-    for m in bench:
-        if len(ordered) >= E.SLOTS:
-            break
-        ordered.append(m)
+    # Balanced bench selection: backup GK in slot 12, active/matchday subs next, balanced youth reserves across all lines
+    rem_bench = [m for idx, m in enumerate(live.members) if idx not in used_m]
+    ordered.extend(_select_balanced_bench(rem_bench, starters, E.SLOTS - len(ordered)))
 
     # Club baseline for computing post-update OVR previews (matches apply_club)
     cur_keys = [_player_key_level(src, p) for p, _ in cur_sq if p]

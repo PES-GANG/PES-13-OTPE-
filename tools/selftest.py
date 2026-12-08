@@ -620,13 +620,27 @@ def daily_updater_test():
                ("DM1", "CDM"), ("DM2", "CDM"), ("RM1", "RM"), ("AM1", "CAM"), ("LM1", "LM"), ("ST1", "ST")]
     rot_xi = [("GK1", "GK"), ("YouthRB", "RB"), ("CB1", "CB"), ("CB2", "CB"), ("LB1", "LB"),
               ("DM1", "CDM"), ("DM2", "CDM"), ("RM1", "RM"), ("AM1", "CAM"), ("LM1", "LM"), ("YouthST", "ST")]
-    matches = [{"formation": "4-2-3-1", "starters": base_xi, "captain": "CB1"}] * 5 + [
-        {"formation": "3-4-2-1", "starters": rot_xi, "captain": "GK1"}
+    matches = [{"formation": "4-2-3-1", "starters": base_xi, "captain": "CB1", "subs": ["SubGK", "SubFW"]}] * 5 + [
+        {"formation": "3-4-2-1", "starters": rot_xi, "captain": "GK1", "subs": ["SubGK"]}
     ]
-    fmt, xi, cap, st_map = ds._build_avg_lineup(matches, [])
+    fmt, xi, cap, st_map, sub_map = ds._build_avg_lineup(matches, [])
     xi_names = [n for n, _ in xi]
-    check(fmt == "4-2-3-1" and cap == "CB1" and "RB1" in xi_names and "ST1" in xi_names and "YouthST" not in xi_names and st_map["gk1"] == 6,
-          "Daily Updater avg6 lineup picks most-used formation, captain, and regular starters over single-match rotation")
+    check(fmt == "4-2-3-1" and cap == "CB1" and "RB1" in xi_names and "ST1" in xi_names and "YouthST" not in xi_names and st_map["gk1"] == 6 and sub_map["subgk"] == 6,
+          "Daily Updater avg6 lineup picks most-used formation, captain, regular starters and matchday subs")
+
+    # Balanced bench selection: backup GK in slot 12, max 3 GKs, balanced youth DEF/MID/FWD (never 4 GKs & 0 FWDs)
+    st_list = [ds.LivePlayer(f"S{i}", p) for i, p in enumerate(["GK","RB","CB","CB","LB","CDM","CDM","RM","CAM","LM","ST"])]
+    rem_list = (
+        [ds.LivePlayer(f"GK{i}", "GK", age=18+i, shirt=12+i) for i in range(4)] +
+        [ds.LivePlayer(f"DF{i}", "CB", age=18+i, shirt=20+i) for i in range(6)] +
+        [ds.LivePlayer(f"MD{i}", "CM", age=18+i, shirt=30+i) for i in range(6)] +
+        [ds.LivePlayer(f"FW{i}", "ST", age=18+i, shirt=40+i) for i in range(6)]
+    )
+    rem_list[0].bench_apps = 6  # Backup GK
+    b_sel = du._select_balanced_bench(rem_list, st_list, 12)
+    b_lines = [du._pos_line(m.position) for m in b_sel]
+    check(b_sel[0].name == "GK0" and b_lines.count("GK") <= 2 and b_lines.count("DEF") >= 2 and b_lines.count("MID") >= 2 and b_lines.count("FWD") >= 2,
+          "Daily Updater balanced bench puts backup GK first, caps GKs, and balances youth DEF/MID/FWD")
 
     # Calibrated PES 2013 abilities (no more 64 -> 45 OVR collapse for South American / veteran players)
     vet = ds.LivePlayer(name="Joe Abrigo", position="CAM", transfer_value=150_000, age=31)

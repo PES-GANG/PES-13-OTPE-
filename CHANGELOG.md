@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.42
+
+- **Daily Updater: balanced bench & reserve selection (slots 12–32)**:
+  - Tracks real matchday bench appearances (`subs`) across the last 6 FotMob matches so actual matchday substitutes (including young forwards/wingers) are prioritized ahead of unused reserves.
+  - Always puts the top backup GK in slot 12 (for the 7-man PES 2013 matchday bench) and caps total GKs in the 32-man squad at 3.
+  - Distributes remaining youth/reserve slots round-robin across `DEF`, `MID`, and `FWD` favoring whichever line currently has the fewest players in the squad — preventing 4-GK / 4-CB / 0-FWD cutoffs when a FotMob squad has more than 32 players.
+
 ## 0.0.41
 
 - **Daily Updater: realistic youth reserve ratings & playable role flags**:
