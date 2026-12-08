@@ -376,8 +376,9 @@ def _render_core(parts, yaw=0.0, pitch=0.0, zoom=1.0, size=420, background=(52, 
         has_soft_alpha = bool((t[:, :, 3] < 245).any())
         for mesh in meshes:
             pos, uv, tri = mesh[0], mesh[1], mesh[2]
+            if uv[:, 0].max() < 0:
+                continue                             # skip shared-texture eyeball meshes (no stand-in eyes)
             nrm = mesh[3] if len(mesh) > 3 else _compute_normals(pos, tri)
-            eyes = uv[:, 0].max() < 0
             p = pos @ rot.T
             n_rot = nrm @ rot.T
             persp = cam_z / np.maximum(cam_z - p[:, 2], 0.15)
@@ -407,10 +408,7 @@ def _render_core(parts, yaw=0.0, pitch=0.0, zoom=1.0, size=420, background=(52, 
                 b0, b1, b2 = w0[m], w1[m], w2[m]
                 u = b0 * uv[tr[0], 0] + b1 * uv[tr[1], 0] + b2 * uv[tr[2], 0]
                 v = b0 * uv[tr[0], 1] + b1 * uv[tr[1], 1] + b2 * uv[tr[2], 1]
-                if eyes:
-                    colour = _eye(u, v).astype(np.float32)
-                else:
-                    colour = _bilinear(t, u, v)
+                colour = _bilinear(t, u, v)
                 thresh = 215.0 if has_soft_alpha else 100.0
                 keep = colour[:, 3] > thresh
                 if not keep.any():
@@ -420,7 +418,7 @@ def _render_core(parts, yaw=0.0, pitch=0.0, zoom=1.0, size=420, background=(52, 
                 # Flip back-facing normals softly for double-sided hair cards
                 if has_soft_alpha:
                     nv = np.where(nv[:, 2:3] < 0, -nv, nv)
-                lit = shade(colour[keep, :3], nv, eyes)
+                lit = shade(colour[keep, :3], nv, False)
                 rows, cols = np.nonzero(m)
                 rows, cols = rows[keep] + y0, cols[keep] + x0
                 img[rows, cols] = lit

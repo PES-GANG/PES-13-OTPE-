@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.28
+
+- Faces: removed the procedural stand-in eyes from the 3D head renderer.
+
 ## 0.0.27
 
 - **Faces: Face Maker is now a dedicated tab inside Faces** (`Browse faces` | `Face Maker`).
