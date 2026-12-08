@@ -671,6 +671,34 @@ def daily_updater_test():
           "Unified ability builder differentiates height, goals, assists and captaincy for both FotMob and Transfermarkt")
 
 
+def kitphoto_test():
+    from PIL import Image, ImageDraw
+    from pes13otpe import kitphoto, kit13
+
+    photo = Image.new("RGB", (400, 440), (245, 245, 245))
+    d = ImageDraw.Draw(photo)
+    d.polygon([(95, 80), (25, 175), (72, 215), (118, 145)], fill=(210, 30, 35))
+    d.polygon([(305, 80), (375, 175), (328, 215), (282, 145)], fill=(210, 30, 35))
+    d.rectangle([100, 64, 300, 390], fill=(255, 255, 255))
+    for x in range(100, 300, 34):
+        d.rectangle([x, 64, min(x + 17, 300), 390], fill=(210, 30, 35))
+    d.ellipse([162, 42, 238, 96], fill=(245, 245, 245), outline=(25, 25, 25), width=10)
+    d.rectangle([130, 175, 270, 220], fill=(25, 35, 110))
+
+    kit, info = kitphoto.photo_to_kit(photo, use_rembg=False)
+    check(kit.size == (kit13.W, kit13.H) and kit.mode == "RGBA", "kitphoto produces 1024x512 RGBA texture")
+    check(info["collar"][0] < 60 and info["primary"][0] > 180, "kitphoto detects collar and primary shirt colours")
+    # Back centre should be sponsor-free (no blue sponsor leaked onto back centre x=493, y=130)
+    r, g, b, _ = kit.getpixel((kit13.BACK_CENTRE_X, 130))
+    check(not (b > 90 and r < 50), "kitphoto keeps back centre clean without front sponsor")
+
+    teams = [(2293, "Cobreloa"), (2297, "Curicó Unido"), (2353, "Santiago Wanderers"), (2354, "Unión Española")]
+    check(kitphoto.match_team("Cobreloa_home", teams)[0] == 2293, "kitphoto matches home team filename")
+    check(kitphoto.match_team("Union Espanola 2026 visita", teams)[0] == 2354, "kitphoto matches accented team name")
+    check(kitphoto.detect_slot("Wanderers_arquero.webp") == "ga", "kitphoto detects goalkeeper slot")
+    check(kitphoto.detect_slot("Cobreloa_visita.png") == "pb", "kitphoto detects away slot")
+
+
 if __name__ == "__main__":
     crypt_tests()
     eb = build_edit()
@@ -687,6 +715,7 @@ if __name__ == "__main__":
     k = kit13.uv_test_kit()
     check(k.mode == "P" and k.size == (1024, 512), "UV test kit is 1024x512 8-bit")
     kitmaker_test()
+    kitphoto_test()
     league_test()
     pesleague_test()
     faces_and_facemaker_test()

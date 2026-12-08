@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.46
+
+- **Kits tab: local Photo-to-PES-2013 kit generator (`kitphoto.py`)**:
+  - Added **`Football Kit Archive`** button (opens the selected club's search page in the browser), **`Paste photo (Ctrl+V)`** (converts a copied jersey image straight from the clipboard), **`From photo...`** (single image file), and **`Batch folder -> GDB...`** (matches an entire folder of club photos like `Cobreloa_home.png`, `Cobreloa_away.png`, `Cobreloa_gk.png` against `EDIT.bin` and installs `kit.png`, `numbers.png`, `font.png`, `config.txt`, and `map.txt` into `GDB\uni`).
+  - Runs 100% locally (~0.5 s/kit, optional `rembg` GPU support if installed): adaptive background removal, torso/sleeve/collar segmentation, direct front UV projection (preserving real stripes, crest, and sponsors), automatic sponsor-free back synthesis, short/long sleeve rectification, and coordinated shorts/socks/collar/glyph colours.
+
 ## 0.0.45
 
 - **Daily Updater: dedicated `Auto-link` and `Manual link...` button row** — separated the two linking buttons onto their own clear full-width row above `Copy AI Prompt` / `Import AI JSON...`, and persisted matched FotMob league names in `fotmob_links.json` so subsequent `Auto-link` runs keep league-aware disambiguation across sessions.

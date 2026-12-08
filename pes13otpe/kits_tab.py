@@ -2,16 +2,17 @@
 
 import os
 import struct
+import webbrowser
 import zlib
 
 from PIL import Image
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QFileDialog, QFormLayout, QGroupBox,
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFormLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox,
                                QVBoxLayout, QWidget)
 
-from . import assets, blender_studio, gamefiles, kit13, kit3d, kitmaker as K
+from . import assets, blender_studio, gamefiles, kit13, kit3d, kitmaker as K, kitphoto
 
 APP = "PES 13: OTPE"
 
@@ -143,6 +144,21 @@ class KitsTab(QWidget):
             row.addWidget(b)
         v.addLayout(row)
         row = QHBoxLayout()
+        b_fka = QPushButton("Football Kit Archive")
+        b_paste = QPushButton("Paste photo (Ctrl+V)")
+        b_paste.setStyleSheet("font-weight:bold;")
+        row.addWidget(b_fka)
+        row.addWidget(b_paste, 1)
+        v.addLayout(row)
+        row = QHBoxLayout()
+        b_photo = QPushButton("From photo...")
+        b_batch = QPushButton("Batch folder -> GDB...")
+        row.addWidget(b_photo)
+        row.addWidget(b_batch, 1)
+        v.addLayout(row)
+        self.photo_custom_cols = QCheckBox("Keep my Shorts / Socks / Collar colours when generating from photo")
+        v.addWidget(self.photo_custom_cols)
+        row = QHBoxLayout()
         b_blender, b_where = QPushButton("OPEN IN BLENDER"), QPushButton("Choose blender.exe...")
         b_blender.setStyleSheet("font-weight:bold; padding:6px;")
         row.addWidget(b_blender, 1)
@@ -270,6 +286,11 @@ class KitsTab(QWidget):
         b_new.clicked.connect(self.new_kit)
         b_imp.clicked.connect(self.import_png)
         b_exp.clicked.connect(self.export_png)
+        b_fka.clicked.connect(self.open_fka)
+        b_paste.clicked.connect(self.paste_photo)
+        b_photo.clicked.connect(self.from_photo_file)
+        b_batch.clicked.connect(self.batch_from_folder)
+        QShortcut(QKeySequence("Ctrl+V"), self).activated.connect(self.paste_photo)
         b_blender.clicked.connect(self.open_blender)
         b_where.clicked.connect(self.choose_blender)
         b_install.clicked.connect(self.install)
@@ -444,6 +465,113 @@ class KitsTab(QWidget):
         f, _ = QFileDialog.getSaveFileName(self, "Export kit", "kit.png", "PNG (*.png)")
         if f:
             kit13.to_kit_png(self.kit).save(f)
+
+    def open_fka(self):
+        url = kitphoto.fka_search_url(self.team_name())
+        webbrowser.open(url)
+        self.main.status.setText("Opened Football Kit Archive for %s. Copy a jersey image and press Ctrl+V here." %
+                                 self.team_name())
+
+    def _apply_photo_image(self, src, label):
+        try:
+            if self.photo_custom_cols.isChecked():
+                kit_im, info = kitphoto.photo_to_kit(
+                    src,
+                    shorts_rgb=self.colour["shorts"].rgb(),
+                    socks_rgb=self.colour["socks"].rgb(),
+                    trim_rgb=self.colour["trim"].rgb(),
+                )
+            else:
+                kit_im, info = kitphoto.photo_to_kit(src)
+        except Exception as e:
+            QMessageBox.warning(self, APP, "Could not build kit from photo:\n%s" % e)
+            return
+        self.work = None
+        self.kit = kit_im
+        self.filling = True
+        try:
+            def _hex(rgb):
+                return "#%02X%02X%02X" % rgb
+            self.colour["shirt"].set(_hex(info["primary"]))
+            self.colour["shorts"].set(_hex(info["shorts"]))
+            self.colour["socks"].set(_hex(info["socks"]))
+            self.colour["trim"].set(_hex(info["collar"]))
+            top_fill, top_line = K.contrast(info["primary"])
+            sh_fill, sh_line = K.contrast(info["shorts"])
+            for k in ("name", "back", "front"):
+                self.colour[k].set(_hex(top_fill))
+                self.colour[k + "_line"].set(_hex(top_line))
+            self.colour["shorts_num"].set(_hex(sh_fill))
+            self.colour["shorts_num_line"].set(_hex(sh_line))
+            self.make_glyphs.setChecked(True)
+        finally:
+            self.filling = False
+        self.view_3d.yaw = 0.0
+        self.set_source("local photo generator (%s)" % label)
+        self.render_glyphs()
+        self.main.status.setText("Kit generated locally from %s. Press INSTALL IN KITSERVER to apply it." % label)
+
+    def paste_photo(self):
+        qim = QApplication.clipboard().image()
+        if qim.isNull():
+            QMessageBox.information(self, APP, "No image in the clipboard.\nRight-click a jersey photo on Football Kit "
+                                               "Archive -> Copy Image, then press Ctrl+V here.")
+            return
+        qim = qim.convertToFormat(QImage.Format_RGBA8888)
+        raw = bytes(qim.constBits())
+        pil = Image.frombytes("RGBA", (qim.width(), qim.height()), raw, "raw", "RGBA", qim.bytesPerLine())
+        self._apply_photo_image(pil, "clipboard")
+
+    def from_photo_file(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Jersey photo", "",
+                                           "Images (*.png *.jpg *.jpeg *.webp *.bmp);;All files (*)")
+        if not f:
+            return
+        with Image.open(f) as im:
+            pil = im.convert("RGBA")
+        self._apply_photo_image(pil, os.path.basename(f))
+
+    def batch_from_folder(self):
+        uni = self.main.uni_dir()
+        if not uni:
+            QMessageBox.information(self, APP, "Choose the PES 2013 game folder (with kitserver) on the first tab first.")
+            return
+        if self.main.eb is None:
+            QMessageBox.information(self, APP, "Open the EDIT.bin on the first tab first so team names can be matched.")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Folder with jersey photos (e.g. Cobreloa_home.png)")
+        if not folder:
+            return
+        teams, seen = [], set()
+        for src in [self.main.eb] + list(self.main.libs):
+            for t in src.squad_teams():
+                if t.id not in seen:
+                    seen.add(t.id)
+                    teams.append((t.id, t.name()))
+        jobs = kitphoto.scan_batch_folder(folder, teams)
+        if not jobs:
+            QMessageBox.information(self, APP, "No photos matched any team name in EDIT.bin.\n"
+                                               "Name files like 'Cobreloa_home.png', 'Cobreloa_away.png', 'Cobreloa_gk.png' "
+                                               "(or put them in subfolders named after each club).")
+            return
+        preview = "\n".join("• %s (%s) <- %s" % (j["team_name"], j["slot"], os.path.basename(j["path"]))
+                            for j in jobs[:15])
+        if len(jobs) > 15:
+            preview += "\n... and %d more" % (len(jobs) - 15)
+        ans = QMessageBox.question(self, APP, "Generate and install %d kits into kitserver GDB?\n\n%s" %
+                                   (len(jobs), preview))
+        if ans != QMessageBox.Yes:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            done, errors = kitphoto.batch_install(jobs, uni, font_path=self.num_font.currentData() or None)
+        finally:
+            QApplication.restoreOverrideCursor()
+        msg = "Installed %d / %d kits locally into:\n%s" % (done, len(jobs), uni)
+        if errors:
+            msg += "\n\nErrors (%d):\n" % len(errors) + "\n".join("%s: %s" % (os.path.basename(p), e) for p, e in errors[:8])
+        self.main.status.setText("Batch complete: %d / %d kits installed." % (done, len(jobs)))
+        QMessageBox.information(self, APP, msg)
 
     def choose_blender(self):
         f, _ = QFileDialog.getOpenFileName(self, "blender.exe", os.environ.get("ProgramFiles", ""),

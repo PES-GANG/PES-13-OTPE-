@@ -16,6 +16,7 @@ PES 13: OTPE = PES 6 Stealer + PES 6: OTPE, for PES 2013 PC. Python 3, PySide6, 
 | `pes13otpe/teamio.py` | Export a Football Life team directly in PES 2013 Editor AIo's `.pes13team` zip format (`names.bin`, `squad.bin`, `players/<i>.bin`, `tactics.bin`, `emblem.bin`, `uni/`). |
 | `pes13otpe/kit13.py` | PES 2013 kit texture: regions of the 1024×512 kit.png, UV test kit, 8-bit conversion. |
 | `pes13otpe/kitmaker.py` | Kit maker logic: `numbers.png` / `font.png` layouts (measured on the GDB's Arsenal kit), `config.txt`, install in GDB\\uni, back preview. |
+| `pes13otpe/kitphoto.py` | Local photo-to-PES-2013 kit generator (background removal, torso/sleeve/collar UV projection, sponsor-free back synthesis, Football Kit Archive URL helper, and batch folder installer). |
 | `pes13otpe/kits_tab.py` | Kits tab (Qt). |
 | `pes13otpe/kitmesh.py`, `kit3d.py` | The 3D shape of the kit (shared with Blender) and its numpy renderer for the preview. |
 | `pes13otpe/blender_studio.py`, `blender_addon.py` | Blender launcher and the script run inside Blender (3D kit on the `kit13` layout; sleeve and sock orientation are assumed). |
