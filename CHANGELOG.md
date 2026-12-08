@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.25
+
+- **Faces: all preset faces and hair are now named** (1,265+ across `EDIT.bin`, Data Pack 6.0 `dt0f.img`, and Copa Libertadores databases, up from 605). Fixed the high-nibble bitmask that previously excluded over half of the players, added `dt0f.img` faces (`#156`/`#157`) and `dt0d.img` Edit Mode hair pairing, plus a *Named faces/hairs only* filter.
+- **Faces: PES 2013 Face Generator (from photo)** adapted from [AKralani/pes-2021-ai-face-generator](https://github.com/AKralani/pes-2021-ai-face-generator): project a portrait photo onto any PES 2013 template head (`KTMDL`), adjust skin-tone match, edge softness, brightness and warmth with live 3D preview, encode to native DXT1 DDS with mipmaps (`WE00` + `WESYS`), and save as `.bin` or install directly into Kitserver `GDB\faces` (`map.txt` backed up and updated).
+
 ## 0.0.24
 
 - Faces: eyes with iris and pupil.

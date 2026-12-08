@@ -68,14 +68,45 @@ def load(data):
 
 FACE_BONES, HAIR_BONES = 29, 3        # seen in kitserver's example face and hair
 INDEX = "OTPE-faces-index.txt"
-# dt0c.img holds 2000 faces (131-2130) and 2000 hairs (4206-6205): face/hair id n of the EDIT.bin is the n-th
+# dt0c.img holds 2000 faces (131-2130) and 2000 hairs (4206-6205): face/hair id n (2..2000) is the n-th.
+# dt0f.img (Data Pack 6.0) holds 2 extra faces (156-157) and 2 extra hairs (1436-1437) for ids 2001-2002.
+# dt0d.img holds 400 standard Edit Mode hairs (165-564, byte 167 bit 6 == 0) and 200 paired extra faces/hairs (2642-2841 / 2842-3041).
 FACE_FIRST, HAIR_FIRST, PAIRS = 131, 4206, 2000
+DLC_FACE_FIRST, DLC_HAIR_FIRST, DLC_PAIRS = 156, 1436, 2
+STD_HAIR_FIRST, STD_HAIRS = 165, 400
+EXTRA_FACE_FIRST, EXTRA_HAIR_FIRST, EXTRA_PAIRS = 2642, 2842, 200
 
 
 def paired_hair(img, n):
-    """The hair entry that goes with a face entry of the game, or None."""
+    """The hair entry in the same .img that goes with a face entry of the game, or None."""
     if img == "dt0c.img" and FACE_FIRST <= n < FACE_FIRST + PAIRS:
         return n - FACE_FIRST + HAIR_FIRST
+    if img == "dt0f.img" and DLC_FACE_FIRST <= n < DLC_FACE_FIRST + DLC_PAIRS:
+        return n - DLC_FACE_FIRST + DLC_HAIR_FIRST
+    if img == "dt0d.img" and EXTRA_FACE_FIRST <= n < EXTRA_FACE_FIRST + EXTRA_PAIRS:
+        return n - EXTRA_FACE_FIRST + EXTRA_HAIR_FIRST
+    return None
+
+
+def face_entry_for_id(fid):
+    """Preset face id (2..2002) -> (img_name, entry_index) or None."""
+    if 1 < fid <= PAIRS:
+        return "dt0c.img", FACE_FIRST + fid - 1
+    if PAIRS < fid <= PAIRS + DLC_PAIRS:
+        return "dt0f.img", DLC_FACE_FIRST + (fid - PAIRS - 1)
+    return None
+
+
+def hair_entry_for_id(hid, preset=True):
+    """Hair id -> (img_name, entry_index) or None. preset=True for special hair (byte 167 bit 6 == 1)."""
+    if preset:
+        if 1 < hid <= PAIRS:
+            return "dt0c.img", HAIR_FIRST + hid - 1
+        if PAIRS < hid <= PAIRS + DLC_PAIRS:
+            return "dt0f.img", DLC_HAIR_FIRST + (hid - PAIRS - 1)
+    else:
+        if 1 <= hid <= STD_HAIRS:
+            return "dt0d.img", STD_HAIR_FIRST + hid - 1
     return None
 
 
@@ -152,20 +183,81 @@ def _eye(u, v):
     return colour
 
 
+def _scan_player_buf(buf, face_owners, hair_owners, player_names):
+    """Scan a packed 228-byte PES 2013 player table (EDIT.bin or dt04/dt0f) for preset face/hair owners.
+    Byte 168: u16 hair (bits 0-10 = id), u16 face (bits 0-10 = id). Bits 12-15 are unrelated signed appearance
+    sliders (-7..+7). Byte 218 bit 5 == 1 marks a preset face; byte 167 bit 6 == 1 marks a preset hair."""
+    n = len(buf) // 228
+    for i in range(n):
+        a = i * 228
+        pid = struct.unpack_from("<I", buf, a)[0]
+        if pid == 0:
+            continue
+        name = buf[a + 50:a + 96].split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+        if not name:
+            continue
+        player_names.setdefault(pid, name)
+        hair_raw, face_raw = struct.unpack_from("<HH", buf, a + 168)
+        hid, fid = hair_raw & 0x7FF, face_raw & 0x7FF
+        preset_hair = bool((buf[a + 167] >> 6) & 1)
+        fref = face_entry_for_id(fid)
+        if fref:
+            href = hair_entry_for_id(hid, preset_hair)
+            face_owners.setdefault(fref, (name, href, pid))
+        if preset_hair:
+            href = hair_entry_for_id(hid, True)
+            if href:
+                hair_owners.setdefault(href, (name, pid))
+
+
+def all_face_owners(eb=None, game=None):
+    """Build complete face/hair owner maps from EDIT.bin + game databases (dt0f.img / dt04.img).
+    Returns (face_owners, hair_owners, player_names):
+      face_owners: {(img, entry): (player_name, (hair_img, hair_entry) or None, pid)}
+      hair_owners: {(img, entry): (player_name, pid)}
+      player_names: {pid: player_name}
+    """
+    from . import editbin
+
+    face_owners, hair_owners, player_names = {}, {}, {}
+    if eb is not None:
+        buf = eb.data[editbin.P_OFF:editbin.P_OFF + editbin.P_N * editbin.P_REC]
+        _scan_player_buf(buf, face_owners, hair_owners, player_names)
+    if game:
+        sources = []
+        dlc = afs.find_dlc(game)
+        if dlc:
+            sources += [(dlc, 1975), (dlc, 1994), (dlc, 1985)]
+        dt04 = os.path.join(game, "img", "dt04.img")
+        if os.path.isfile(dt04):
+            sources += [(dt04, 26), (dt04, 36)]
+        for path, entry in sources:
+            try:
+                raw = afs.unpack_entry(afs.read_img_entry(path, entry))[0]
+                items = afs.Container(raw).items
+                if items and len(items[0][1]) >= 228:
+                    _scan_player_buf(items[0][1], face_owners, hair_owners, player_names)
+            except Exception:
+                continue
+    return face_owners, hair_owners, player_names
+
+
 def player_faces(eb):
     """{face id: (player name, hair id)} of the players with a face of their own in the EDIT.bin: face id n is
-    dt0c.img entry FACE_FIRST + n - 1. Id 1 is shared by hundreds of players (no face of their own)."""
+    dt0c.img entry FACE_FIRST + n - 1 (or dt0f.img 156-157 for 2001-2002). Id 1 is shared (build face)."""
     out = {}
-    for pid in range(1, 70000):
-        try:
-            a = eb.padr(pid)
-            name = eb.player_name(pid)
-        except Exception:                                  # an id the EDIT.bin does not have
+    if eb is None:
+        return out
+    for pid, idx in eb.pidx.items():
+        a = eb.padr(pid)
+        name = eb.player_name(pid)
+        if not name:
             continue
-        hair, face = struct.unpack_from("<HH", eb.data, a + 168)
-        if name and face >> 11 == 0 and 1 < face <= PAIRS:
-            h = hair & 0x7FF
-            out.setdefault(face, (name, h if hair >> 11 == 0 and 0 < h <= PAIRS else None))
+        hair_raw, face_raw = struct.unpack_from("<HH", eb.data, a + 168)
+        fid, hid = face_raw & 0x7FF, hair_raw & 0x7FF
+        preset_hair = bool((eb.data[a + 167] >> 6) & 1)
+        if 1 < fid <= PAIRS + DLC_PAIRS:
+            out.setdefault(fid, (name, hid if preset_hair and 1 < hid <= PAIRS + DLC_PAIRS else None))
     return out
 
 

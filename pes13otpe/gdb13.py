@@ -67,3 +67,37 @@ def comment_faces(gdb, ids, stamp):
         with open(path, "wb") as f:
             f.write((b"\xef\xbb\xbf" if bom else b"") + data)
     return n
+
+
+def set_face(gdb, pid, face_rel, hair_rel="", stamp=""):
+    """Install/update a player's face (and optional hair) in GDB/faces/map.txt.
+    Comments out any previous line for pid (never deletes), keeps encoding/BOM, and backs up first."""
+    import time
+    stamp = stamp or time.strftime("%Y%m%d-%H%M%S")
+    path = faces_map(gdb)
+    if path is None:
+        base = os.path.join(gdb, "GDB", "faces") if os.path.isdir(os.path.join(gdb, "GDB")) else (
+            os.path.join(gdb, "kitserver", "GDB", "faces") if os.path.isdir(os.path.join(gdb, "kitserver"))
+            else os.path.join(gdb, "faces"))
+        os.makedirs(base, exist_ok=True)
+        path = os.path.join(base, "map.txt")
+        with open(path, "wb") as f:
+            f.write(b"# Kitserver GDB faces map\r\n")
+    comment_faces(gdb, [pid], stamp)
+    raw = open(path, "rb").read()
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw[3:].decode("utf-8", "replace") if bom else raw.decode("utf-8", "replace")
+    nl = "\r\n" if "\r\n" in text else "\n"
+    if text and not text.endswith(("\n", "\r")):
+        text += nl
+    face_s = face_rel.replace("/", "\\")
+    if hair_rel:
+        line = '%d, "%s", "%s"%s' % (pid, face_s, hair_rel.replace("/", "\\"), nl)
+    else:
+        line = '%d, "%s"%s' % (pid, face_s, nl)
+    if not os.path.exists(path + ".bak-" + stamp):
+        with open(path + ".bak-" + stamp, "wb") as f:
+            f.write(raw)
+    with open(path, "wb") as f:
+        f.write((b"\xef\xbb\xbf" if bom else b"") + (text + line).encode("utf-8"))
+    return path

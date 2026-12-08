@@ -1,0 +1,548 @@
+"""PES 2013 AI/Photo Face Generator engine, adapted from AKralani/pes-2021-ai-face-generator.
+
+Takes a portrait photograph and any PES 2013 template face .bin (KTMDL + WE00 DXT1 DDS),
+aligns the photograph to the template's 3D head mesh, projects and bakes the photo into the
+native 256x512 UV skin atlas with skin-tone matching and edge feathering, encodes a valid
+DXT1 DDS with mipmaps, and repacks a ready-to-play PES 2013 WESYS face .bin.
+"""
+
+from dataclasses import dataclass
+import io
+import re
+import struct
+
+import numpy as np
+from PIL import Image
+
+from . import afs, faces13
+
+
+LANDMARK_NAMES = (
+    "Right eye (viewer's left)",
+    "Left eye (viewer's right)",
+    "Nose tip",
+    "Mouth right (viewer's left)",
+    "Mouth left (viewer's right)",
+    "Forehead",
+    "Chin",
+)
+
+
+@dataclass(frozen=True)
+class FaceColour:
+    """Face-tone controls shared by the live preview and the final texture bake
+    (from AKralani/pes-2021-ai-face-generator faceapp/face_colour.py)."""
+    match: int = 35
+    softness: int = 35
+    brightness: int = 0
+    warmth: int = 0
+    target: str | None = None
+
+    @classmethod
+    def from_dict(cls, values):
+        s = cls(**(values or {}))
+        for k, lo, hi in (("match", 0, 100), ("softness", 0, 100), ("brightness", -40, 40), ("warmth", -30, 30)):
+            v = getattr(s, k)
+            if not isinstance(v, int) or not lo <= v <= hi:
+                raise ValueError("Face colour %s must be between %d and %d." % (k, lo, hi))
+        if s.target is not None and not re.fullmatch(r"#[a-fA-F0-9]{6}", s.target):
+            raise ValueError("Choose a valid #RRGGBB skin tone.")
+        return s
+
+
+def blend_skin(native, photo, alpha, edge, donor, desired, settings=FaceColour()):
+    """Composite RGB skin texture using AKralani/pes-2021-ai-face-generator's blend_skin algorithm."""
+    match = settings.match / 100.0
+    target = np.asarray(donor, np.float32)
+    if settings.target is not None:
+        target = np.frombuffer(bytes.fromhex(settings.target[1:]), dtype=np.uint8).astype(np.float32)
+    donor_f = np.asarray(donor, np.float32)
+    desired_f = np.asarray(desired, np.float32)
+    automatic = 0.78 * np.clip(desired_f - donor_f, -38.0, 38.0)
+    tint = (1.0 - match) * automatic
+    distance = np.linalg.norm((native.astype(np.float32) - donor_f) / np.array([100.0, 80.0, 75.0], np.float32), axis=-1)
+    base = np.clip(native.astype(np.float32) + np.exp(-(distance ** 2))[..., None] * tint, 0.0, 255.0)
+    adjustment = settings.brightness + np.array([0.75, 0.0, -0.75], np.float32) * settings.warmth
+    colour = np.clip(photo.astype(np.float32) + match * (target - desired_f) + adjustment, 0.0, 255.0)
+    opacity = (alpha * (1.0 - (settings.softness / 100.0) * (1.0 - edge)))[..., None]
+    return np.clip(base * (1.0 - opacity) + colour * opacity, 0.0, 255.0).astype(np.uint8)
+
+
+# ------------------------------------------------------------------ 3D template analysis
+
+def _skin_mesh(meshes):
+    """Select the primary skin mesh (non-eye mesh with the most vertices)."""
+    cands = [m for m in meshes if m[1][:, 0].max() >= 0]
+    if not cands:
+        raise faces13.FaceError("No skin mesh found in template face.")
+    return max(cands, key=lambda m: len(m[0]))
+
+
+def template_landmarks(meshes):
+    """Extract 7 canonical 3D facial landmarks (meters) from a PES 2013 KTMDL face mesh:
+    [right_eye, left_eye, nose_tip, mouth_right, mouth_left, forehead, chin]."""
+    skin_pos, _, _ = _skin_mesh(meshes)
+    eye_meshes = [m for m in meshes if m[1][:, 0].max() < 0]
+    if len(eye_meshes) >= 2:
+        centers = [m[0].mean(axis=0) for m in eye_meshes]
+        eye_r = min(centers, key=lambda c: c[0])
+        eye_l = max(centers, key=lambda c: c[0])
+    else:
+        eye_r = np.array([-0.029, 0.055, 0.094], np.float32)
+        eye_l = np.array([0.029, 0.055, 0.094], np.float32)
+
+    eye_mid_x = 0.5 * (eye_r[0] + eye_l[0])
+    eye_y = 0.5 * (eye_r[1] + eye_l[1])
+    eye_sep = max(float(eye_l[0] - eye_r[0]), 0.04)
+
+    # Nose tip: front-most (+z) vertex near midline below eyes
+    mid_band = (np.abs(skin_pos[:, 0] - eye_mid_x) < eye_sep * 0.28) & (skin_pos[:, 1] < eye_y) & (skin_pos[:, 1] > eye_y - eye_sep * 1.1)
+    if mid_band.any():
+        nose_idx = np.nonzero(mid_band)[0][int(np.argmax(skin_pos[mid_band, 2]))]
+        nose = skin_pos[nose_idx].copy()
+    else:
+        nose = np.array([eye_mid_x, eye_y - 0.036, 0.130], np.float32)
+
+    eye_to_nose = max(float(eye_y - nose[1]), 0.025)
+
+    def nearest_front(tx, ty, z_min=0.04):
+        front = skin_pos[:, 2] >= z_min
+        pts = skin_pos[front] if front.any() else skin_pos
+        d = (pts[:, 0] - tx) ** 2 + (pts[:, 1] - ty) ** 2
+        return pts[int(np.argmin(d))].copy()
+
+    mouth_y = nose[1] - 0.62 * eye_to_nose
+    mouth_r = nearest_front(eye_mid_x - 0.42 * eye_sep, mouth_y, z_min=0.05)
+    mouth_l = nearest_front(eye_mid_x + 0.42 * eye_sep, mouth_y, z_min=0.05)
+    forehead = nearest_front(eye_mid_x, eye_y + 1.15 * eye_to_nose, z_min=0.05)
+
+    chin_band = (np.abs(skin_pos[:, 0] - eye_mid_x) < eye_sep * 0.30) & (skin_pos[:, 1] < mouth_y - 0.015) & (skin_pos[:, 2] > 0.045)
+    if chin_band.any():
+        # Pick the lowest front-protruding vertex on the chin
+        cand = skin_pos[chin_band]
+        score = -cand[:, 1] + 0.35 * cand[:, 2]
+        chin = cand[int(np.argmax(score))].copy()
+    else:
+        chin = nearest_front(eye_mid_x, mouth_y - 0.95 * eye_to_nose, z_min=0.04)
+
+    return np.stack([eye_r, eye_l, nose, mouth_r, mouth_l, forehead, chin], axis=0).astype(np.float32)
+
+
+def detect_photo_landmarks(pil_img):
+    """Estimate the 7 photo landmarks [(x, y) in pixels].
+    Uses MediaPipe FaceLandmarker / FaceMesh automatically if installed; otherwise falls back to a
+    fast pure-numpy skin-region heuristic that places the 7 draggable handles near the face."""
+    im = pil_img.convert("RGB")
+    w, h = im.size
+    arr = np.asarray(im, np.uint8)
+
+    # Optional MediaPipe auto-detection (compatible with AKralani/pes-2021-ai-face-generator)
+    try:
+        import mediapipe as mp
+        if hasattr(mp, "solutions") and hasattr(mp.solutions, "face_mesh"):
+            with mp.solutions.face_mesh.FaceMesh(static_image_mode=True, max_num_faces=1, refine_landmarks=True) as fm:
+                res = fm.process(arr)
+                if res.multi_face_landmarks:
+                    lm = res.multi_face_landmarks[0].landmark
+                    def pt(idx):
+                        return np.array([lm[idx].x * w, lm[idx].y * h], np.float32)
+                    eye_r = 0.5 * (pt(33) + pt(133))
+                    eye_l = 0.5 * (pt(362) + pt(263))
+                    if eye_r[0] > eye_l[0]:
+                        eye_r, eye_l = eye_l, eye_r
+                    mouth_r, mouth_l = pt(61), pt(291)
+                    if mouth_r[0] > mouth_l[0]:
+                        mouth_r, mouth_l = mouth_l, mouth_r
+                    return np.stack([eye_r, eye_l, pt(1), mouth_r, mouth_l, pt(10), pt(152)], axis=0), True
+    except Exception:
+        pass
+
+    # Pure-numpy skin-box fallback (YCbCr skin mask in the central 80% of the photo)
+    r, g, b = arr[:, :, 0].astype(np.float32), arr[:, :, 1].astype(np.float32), arr[:, :, 2].astype(np.float32)
+    cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
+    cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
+    skin = (cb >= 77) & (cb <= 127) & (cr >= 133) & (cr <= 173)
+    margin_x, margin_y = int(w * 0.10), int(h * 0.05)
+    skin[:margin_y, :] = False
+    skin[h - margin_y:, :] = False
+    skin[:, :margin_x] = False
+    skin[:, w - margin_x:] = False
+    ys, xs = np.nonzero(skin)
+    if len(xs) > (w * h) * 0.015:
+        x0, x1 = np.percentile(xs, [12, 88])
+        y0, y1 = np.percentile(ys, [8, 92])
+        cx = 0.5 * (x0 + x1)
+        fw = max(x1 - x0, w * 0.20)
+        fh = max(y1 - y0, h * 0.25)
+        cy = y0 + fh * 0.46
+    else:
+        cx, cy = w * 0.5, h * 0.45
+        fw, fh = w * 0.42, h * 0.52
+
+    pts = np.array([
+        [cx - fw * 0.23, cy - fh * 0.06],   # right eye (viewer's left)
+        [cx + fw * 0.23, cy - fh * 0.06],   # left eye (viewer's right)
+        [cx,             cy + fh * 0.11],   # nose tip
+        [cx - fw * 0.19, cy + fh * 0.27],   # mouth right
+        [cx + fw * 0.19, cy + fh * 0.27],   # mouth left
+        [cx,             cy - fh * 0.38],   # forehead
+        [cx,             cy + fh * 0.46],   # chin
+    ], np.float32)
+    pts[:, 0] = np.clip(pts[:, 0], 4, w - 5)
+    pts[:, 1] = np.clip(pts[:, 1], 4, h - 5)
+    return pts, False
+
+
+# ------------------------------------------------------------------ 3D projection & UV baking
+
+def _fit_projection(xyz_lm, photo_lm):
+    """Fit 3D -> 2D camera projection + regularized thin-plate-spline residual in pure numpy."""
+    xyz = np.asarray(xyz_lm, np.float64)
+    obs = np.asarray(photo_lm, np.float64)
+    centre = xyz.mean(axis=0)
+    scale = max(float(np.ptp(xyz[:, 0])), 1e-4)
+    xn = (xyz - centre) / scale
+    design = np.column_stack([xn, np.ones(len(xn))])
+    # Ridge-regularized least squares for numerical stability with 7 landmarks
+    reg = np.diag([1e-4, 1e-4, 1e-3, 0.0])
+    mat = np.linalg.solve(design.T @ design + reg, design.T @ obs)
+    residual = obs - design @ mat
+
+    # Thin-plate spline RBF residual in 3D: phi(r) = r
+    diff = xn[:, None, :] - xn[None, :, :]
+    r = np.linalg.norm(diff, axis=-1)
+    k = len(xn)
+    A = np.zeros((k + 4, k + 4), np.float64)
+    A[:k, :k] = r + np.eye(k) * 0.03
+    A[:k, k:k + 3] = xn
+    A[:k, k + 3] = 1.0
+    A[k:k + 3, :k] = xn.T
+    A[k + 3, :k] = 1.0
+    rhs = np.zeros((k + 4, 2), np.float64)
+    rhs[:k] = residual
+    try:
+        sol = np.linalg.solve(A, rhs)
+        rbf_w, rbf_p = sol[:k], sol[k:]
+    except np.linalg.LinAlgError:
+        rbf_w, rbf_p = np.zeros((k, 2)), np.zeros((4, 2))
+
+    # Camera viewing axis (+z toward viewer)
+    axis = -np.cross(mat[:3, 0], mat[:3, 1])
+    norm = np.linalg.norm(axis)
+    axis = (axis / norm) if norm > 1e-9 else np.array([0.0, 0.0, 1.0])
+    if axis[2] < 0:
+        axis = -axis
+
+    def project(pos):
+        a = (np.asarray(pos, np.float64) - centre) / scale
+        base = a @ mat[:3] + mat[3]
+        d = np.linalg.norm(a[:, None, :] - xn[None, :, :], axis=-1)
+        corr = d @ rbf_w + a @ rbf_p[:3] + rbf_p[3]
+        return (base + 0.65 * corr).astype(np.float32), (np.asarray(pos, np.float64) @ axis).astype(np.float32)
+
+    return project, axis.astype(np.float32)
+
+
+def _vertex_normals(pos, tri):
+    """Smooth welded vertex normals for a triangle mesh."""
+    _, weld = np.unique(np.round(pos, 5), axis=0, return_inverse=True)
+    normals = np.zeros((int(weld.max()) + 1, 3), np.float32)
+    t = pos[tri]
+    area = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    for corner in tri.T:
+        np.add.at(normals, weld[corner], area)
+    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-9)
+    return normals[weld]
+
+
+class BakedFace:
+    """Holds intermediate UV-baked skin layers so colour/softness adjustments re-blend instantaneously."""
+
+    def __init__(self, template_bin, meshes, native_rgba, photo_rgb, alpha, edge, donor, desired):
+        self.template_bin = template_bin
+        self.meshes = meshes
+        self.native_rgba = native_rgba      # H x W x 4 uint8
+        self.photo_rgb = photo_rgb          # H x W x 3 float32
+        self.alpha = alpha                  # H x W float32
+        self.edge = edge                    # H x W float32
+        self.donor = donor                  # (3,) float32
+        self.desired = desired              # (3,) float32
+
+    def composite_image(self, settings=FaceColour()):
+        """Blend baked photo with native template texture -> PIL RGBA Image."""
+        out = self.native_rgba.copy()
+        out[:, :, :3] = blend_skin(
+            self.native_rgba[:, :, :3], self.photo_rgb, self.alpha, self.edge,
+            self.donor, self.desired, settings,
+        )
+        return Image.fromarray(out, "RGBA")
+
+    def build_bin(self, settings=FaceColour()):
+        """Encode blended texture to DXT1 DDS and repack into a PES 2013 WESYS face .bin."""
+        return repack_face_bin(self.template_bin, self.composite_image(settings))
+
+
+def bake_face(template_bin, photo_img, photo_lm):
+    """Project `photo_img` onto `template_bin`'s 3D KTMDL head mesh using the 7 `photo_lm` landmarks.
+    Returns a BakedFace ready for instant live colour tuning and .bin export."""
+    meshes, native_pil = faces13.load(template_bin)
+    skin_pos, skin_uv, skin_tri = _skin_mesh(meshes)
+    xyz_lm = template_landmarks(meshes)
+    project, axis = _fit_projection(xyz_lm, photo_lm)
+    normals = _vertex_normals(skin_pos, skin_tri)
+
+    pic = np.asarray(photo_img.convert("RGB"), np.float32)
+    ph, pw = pic.shape[:2]
+    native_rgba = np.asarray(native_pil.convert("RGBA"), np.uint8)
+    th, tw = native_rgba.shape[:2]
+
+    # 1. Build 256x256 z-buffer in photo space for occlusion testing
+    xy, zv = project(skin_pos)
+    pmin = photo_lm.min(axis=0) - max(pw, ph) * 0.15
+    pmax = photo_lm.max(axis=0) + max(pw, ph) * 0.15
+    pscale = 254.0 / max(float((pmax - pmin).max()), 1.0)
+    zmap = np.full((256, 256), -1e9, np.float32)
+    px2 = (xy - pmin) * pscale
+    for tr in skin_tri:
+        tx, ty = px2[tr, 0], px2[tr, 1]
+        x0, x1 = max(int(tx.min()), 0), min(int(tx.max()) + 2, 256)
+        y0, y1 = max(int(ty.min()), 0), min(int(ty.max()) + 2, 256)
+        d = (ty[1] - ty[2]) * (tx[0] - tx[2]) + (tx[2] - tx[1]) * (ty[0] - ty[2])
+        if x1 <= x0 or y1 <= y0 or abs(d) < 1e-6:
+            continue
+        gx, gy = np.meshgrid(np.arange(x0, x1) + 0.5, np.arange(y0, y1) + 0.5)
+        w0 = ((ty[1] - ty[2]) * (gx - tx[2]) + (tx[2] - tx[1]) * (gy - ty[2])) / d
+        w1 = ((ty[2] - ty[0]) * (gx - tx[2]) + (tx[0] - tx[2]) * (gy - ty[2])) / d
+        w2 = 1.0 - w0 - w1
+        m = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+        if not m.any():
+            continue
+        zz = w0[m] * zv[tr[0]] + w1[m] * zv[tr[1]] + w2[m] * zv[tr[2]]
+        rr, cc = np.nonzero(m)
+        np.maximum.at(zmap, (rr + y0, cc + x0), zz)
+
+    # 2. Sample homologous cheek skin tones (donor template vs photo desired)
+    eye_r, eye_l, nose, mouth_r, mouth_l, forehead, chin = xyz_lm
+    cheek_3d = np.array([
+        0.55 * eye_r + 0.45 * mouth_r + np.array([-0.008, 0.005, 0.0]),
+        0.55 * eye_l + 0.45 * mouth_l + np.array([0.008, 0.005, 0.0]),
+        0.50 * eye_r + 0.50 * nose + np.array([-0.006, -0.004, 0.0]),
+        0.50 * eye_l + 0.50 * nose + np.array([0.006, -0.004, 0.0]),
+    ], np.float32)
+    donor_samples, desired_samples = [], []
+    for c3 in cheek_3d:
+        idx = int(np.argmin(np.linalg.norm(skin_pos - c3, axis=1)))
+        u, v = skin_uv[idx]
+        ux, uy = int(np.clip(u * tw, 0, tw - 1)), int(np.clip(v * th, 0, th - 1))
+        donor_samples.append(native_rgba[uy, ux, :3])
+        c2, _ = project(skin_pos[idx:idx + 1])
+        cx, cy = int(np.clip(c2[0, 0], 0, pw - 1)), int(np.clip(c2[0, 1], 0, ph - 1))
+        patch = pic[max(0, cy - 3):min(ph, cy + 4), max(0, cx - 3):min(pw, cx + 4)]
+        if patch.size:
+            desired_samples.append(np.median(patch.reshape(-1, 3), axis=0))
+    donor = np.median(donor_samples, axis=0).astype(np.float32) if donor_samples else np.array([185, 145, 120], np.float32)
+    desired = np.median(desired_samples, axis=0).astype(np.float32) if desired_samples else donor.copy()
+
+    # 3. Rasterize skin triangles in UV space and project into photo
+    sums = np.zeros((th, tw, 3), np.float32)
+    weights = np.zeros((th, tw), np.float32)
+    soft_edge = np.zeros((th, tw), np.float32)
+
+    forehead_y = float(forehead[1])
+    chin_y = float(chin[1])
+    face_cx = 0.5 * float(eye_r[0] + eye_l[0])
+    face_half_w = max(float(eye_l[0] - eye_r[0]) * 1.25, 0.065)
+
+    uv_px = np.column_stack([skin_uv[:, 0] * tw, skin_uv[:, 1] * th])
+    for tr in skin_tri:
+        tx, ty = uv_px[tr, 0], uv_px[tr, 1]
+        x0, x1 = max(int(tx.min()), 0), min(int(tx.max()) + 2, tw)
+        y0, y1 = max(int(ty.min()), 0), min(int(ty.max()) + 2, th)
+        d = (ty[1] - ty[2]) * (tx[0] - tx[2]) + (tx[2] - tx[1]) * (ty[0] - ty[2])
+        if x1 <= x0 or y1 <= y0 or abs(d) < 1e-6:
+            continue
+        gx, gy = np.meshgrid(np.arange(x0, x1) + 0.5, np.arange(y0, y1) + 0.5)
+        w0 = ((ty[1] - ty[2]) * (gx - tx[2]) + (tx[2] - tx[1]) * (gy - ty[2])) / d
+        w1 = ((ty[2] - ty[0]) * (gx - tx[2]) + (tx[0] - tx[2]) * (gy - ty[2])) / d
+        w2 = 1.0 - w0 - w1
+        m = (w0 >= -1e-3) & (w1 >= -1e-3) & (w2 >= -1e-3)
+        if not m.any():
+            continue
+
+        b0, b1, b2 = w0[m], w1[m], w2[m]
+        p3 = b0[:, None] * skin_pos[tr[0]] + b1[:, None] * skin_pos[tr[1]] + b2[:, None] * skin_pos[tr[2]]
+        n3 = b0[:, None] * normals[tr[0]] + b1[:, None] * normals[tr[1]] + b2[:, None] * normals[tr[2]]
+        n3 /= np.maximum(np.linalg.norm(n3, axis=1, keepdims=True), 1e-9)
+
+        # Facing angle toward frontal camera
+        facing = np.clip((n3 @ axis) / 0.58, 0.0, 1.0)
+        if not (facing > 0.05).any():
+            continue
+
+        p2 = b0[:, None] * xy[tr[0]] + b1[:, None] * xy[tr[1]] + b2[:, None] * xy[tr[2]]
+        pz = b0 * zv[tr[0]] + b1 * zv[tr[1]] + b2 * zv[tr[2]]
+
+        zx = np.clip(np.rint((p2[:, 0] - pmin[0]) * pscale).astype(int), 0, 255)
+        zy = np.clip(np.rint((p2[:, 1] - pmin[1]) * pscale).astype(int), 0, 255)
+        visible = pz >= zmap[zy, zx] - 0.006
+        in_pic = (p2[:, 0] >= 1) & (p2[:, 0] < pw - 2) & (p2[:, 1] >= 1) & (p2[:, 1] < ph - 2)
+        valid = visible & in_pic & (facing > 0.05)
+        if not valid.any():
+            continue
+
+        height = p3[valid, 1]
+        side = np.abs(p3[valid, 0] - face_cx)
+        forehead_w = np.clip((forehead_y + 0.014 - height) / 0.032, 0.0, 1.0)
+        jaw_w = np.clip((height - chin_y + 0.016) / 0.030, 0.0, 1.0)
+        side_w = np.clip((face_half_w - side) / 0.024, 0.0, 1.0)
+        factor = (facing[valid] ** 2) * forehead_w * jaw_w * side_w
+        keep = factor > 0.015
+        if not keep.any():
+            continue
+
+        ix, iy = p2[valid][keep, 0], p2[valid][keep, 1]
+        px, py = ix.astype(int), iy.astype(int)
+        dx, dy = (ix - px)[:, None], (iy - py)[:, None]
+        rgb = (1 - dy) * ((1 - dx) * pic[py, px] + dx * pic[py, px + 1]) + dy * ((1 - dx) * pic[py + 1, px] + dx * pic[py + 1, px + 1])
+
+        rr, cc = np.nonzero(m)
+        yy = rr[valid][keep] + y0
+        xx = cc[valid][keep] + x0
+        f_keep = factor[keep]
+        sums[yy, xx] += rgb * f_keep[:, None]
+        weights[yy, xx] += f_keep
+
+        fade = np.minimum.reduce([
+            facing[valid],
+            np.clip((forehead_y + 0.014 - height) / 0.055, 0.0, 1.0),
+            np.clip((height - chin_y + 0.016) / 0.055, 0.0, 1.0),
+            np.clip((face_half_w - side) / 0.038, 0.0, 1.0),
+        ])[keep]
+        soft_edge[yy, xx] = np.maximum(soft_edge[yy, xx], fade * fade * (3.0 - 2.0 * fade))
+
+    valid_px = weights > 0.015
+    if int(valid_px.sum()) < (tw * th) * 0.005:
+        raise ValueError("Not enough visible skin projected from the photo. Check the 7 landmark positions.")
+    photo_rgb = native_rgba[:, :, :3].astype(np.float32).copy()
+    photo_rgb[valid_px] = sums[valid_px] / weights[valid_px, None]
+    alpha = np.where(valid_px, 0.96 * np.clip(weights / 0.25, 0.0, 1.0), 0.0).astype(np.float32)
+
+    return BakedFace(template_bin, meshes, native_rgba, photo_rgb, alpha, soft_edge, donor, desired)
+
+
+# ------------------------------------------------------------------ DXT1 (BC1) DDS encoder & WESYS repacker
+
+def _encode_dxt1_level(rgb):
+    """Vectorized pure-numpy DXT1 (BC1) block encoder for an H x W x 3 uint8 array."""
+    h, w = rgb.shape[:2]
+    # Pad to multiple of 4 (important for small mip levels 2x2, 1x1)
+    ph = max(4, ((h + 3) // 4) * 4)
+    pw = max(4, ((w + 3) // 4) * 4)
+    if ph != h or pw != w:
+        pad = np.empty((ph, pw, 3), np.uint8)
+        pad[:h, :w] = rgb
+        if h < ph:
+            pad[h:, :w] = rgb[-1:, :]
+        if w < pw:
+            pad[:, w:] = pad[:, w - 1:w]
+        rgb = pad
+
+    bh, bw = ph // 4, pw // 4
+    blocks = rgb.reshape(bh, 4, bw, 4, 3).transpose(0, 2, 1, 3, 4).reshape(-1, 16, 3).astype(np.float32)
+
+    # Bounding-box endpoints with inset (fast and clean for skin gradients)
+    bmin = blocks.min(axis=1)
+    bmax = blocks.max(axis=1)
+    inset = (bmax - bmin) / 16.0
+    c0_f = np.clip(bmax - inset, 0.0, 255.0)
+    c1_f = np.clip(bmin + inset, 0.0, 255.0)
+
+    def to_565(c):
+        r = np.clip(np.rint(c[:, 0] * 31.0 / 255.0), 0, 31).astype(np.uint16)
+        g = np.clip(np.rint(c[:, 1] * 63.0 / 255.0), 0, 63).astype(np.uint16)
+        b = np.clip(np.rint(c[:, 2] * 31.0 / 255.0), 0, 31).astype(np.uint16)
+        return (r << 11) | (g << 5) | b
+
+    def from_565(u):
+        r = ((u >> 11) & 31).astype(np.float32) * (255.0 / 31.0)
+        g = ((u >> 5) & 63).astype(np.float32) * (255.0 / 63.0)
+        b = (u & 31).astype(np.float32) * (255.0 / 31.0)
+        return np.stack([r, g, b], axis=-1)
+
+    u0 = to_565(c0_f)
+    u1 = to_565(c1_f)
+    # 4-colour opaque DXT1 requires u0 > u1; swap if u0 < u1, bump if equal
+    swap = u0 < u1
+    u0, u1 = np.where(swap, u1, u0), np.where(swap, u0, u1)
+    eq = u0 == u1
+    if eq.any():
+        # For constant blocks, keep u0 == u1 (all indices 0)
+        pass
+
+    p0 = from_565(u0)
+    p1 = from_565(u1)
+    p2 = (2.0 * p0 + p1) / 3.0
+    p3 = (p0 + 2.0 * p1) / 3.0
+    pal = np.stack([p0, p1, p2, p3], axis=1)        # (N, 4, 3)
+
+    # Pick nearest palette entry per texel (N, 16)
+    diff = blocks[:, :, None, :] - pal[:, None, :, :]
+    idx = np.argmin(np.sum(diff * diff, axis=-1), axis=-1).astype(np.uint32)
+    idx[eq] = 0
+
+    # Pack 16 x 2-bit indices into a u32 little-endian per block
+    shifts = (np.arange(16, dtype=np.uint32) * 2)[None, :]
+    bits = np.bitwise_or.reduce(idx << shifts, axis=1)
+
+    out = np.empty(len(u0), dtype=np.dtype([("c0", "<u2"), ("c1", "<u2"), ("bits", "<u4")]))
+    out["c0"] = u0
+    out["c1"] = u1
+    out["bits"] = bits
+    return out.tobytes()
+
+
+def encode_dds_dxt1(pil_img):
+    """Encode PIL Image -> PES 2013 DXT1 DDS bytes with full mipmap chain."""
+    im = pil_img.convert("RGB")
+    w, h = im.size
+    levels = []
+    cur = im
+    cw, ch = w, h
+    while True:
+        levels.append(_encode_dxt1_level(np.asarray(cur, np.uint8)))
+        if cw == 1 and ch == 1:
+            break
+        cw, ch = max(1, cw // 2), max(1, ch // 2)
+        cur = cur.resize((cw, ch), Image.Resampling.LANCZOS)
+
+    mip_count = len(levels)
+    pitch = max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * 8
+    # Exact PES 2013 DDS header (128 bytes): flags = 0xA1007 (CAPS|HEIGHT|WIDTH|PIXELFORMAT|MIPMAPCOUNT|LINEARSIZE)
+    hdr = bytearray(128)
+    hdr[0:4] = b"DDS "
+    struct.pack_into("<7I", hdr, 4, 124, 0x000A1007, h, w, pitch, 0, mip_count)
+    # DDS_PIXELFORMAT at offset 76: size=32, flags=DDPF_FOURCC(0x4), fourCC="DXT1"
+    struct.pack_into("<II4s", hdr, 76, 32, 0x4, b"DXT1")
+    # dwCaps at offset 108: DDSCAPS_COMPLEX|DDSCAPS_TEXTURE|DDSCAPS_MIPMAP = 0x401008
+    struct.pack_into("<I", hdr, 108, 0x00401008)
+    return bytes(hdr) + b"".join(levels)
+
+
+def repack_face_bin(template_bin, new_texture_img):
+    """Replace the colour DDS texture (item 2) in a PES 2013 face .bin and repack as compressed WESYS."""
+    body, _ = afs.unpack_entry(template_bin)
+    c = afs.Container(body)
+    if len(c.items) < 3 or c.items[2][1][:4] != b"WE00":
+        raise faces13.FaceError("Template is not a valid PES 2013 face .bin")
+    old_tex = c.items[2][1]
+    # Preserve the template texture dimensions (standard PES 2013 face = 256x512)
+    old_im = Image.open(io.BytesIO(old_tex[16:]))
+    if new_texture_img.size != old_im.size:
+        new_texture_img = new_texture_img.resize(old_im.size, Image.Resampling.LANCZOS)
+    dds = encode_dds_dxt1(new_texture_img)
+    we00 = b"WE00\x00\x00\x00\xff" + struct.pack("<IHH", len(dds), 0, 0x10) + dds
+    c.items[2][1] = we00
+    out = afs.pack_entry(c.build(), compressed=True)
+    # Sanity round-trip check
+    faces13.load(out)
+    return out

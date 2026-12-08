@@ -518,6 +518,69 @@ def pesleague_test():
               "one logo per competition")
 
 
+def faces_and_facemaker_test():
+    import io
+    import tempfile
+    import numpy as np
+    from PIL import Image
+    from pes13otpe import faces13, facemaker13, gdb13
+
+    # 1. Face/hair bitmask: high nibble (bits 12-15) must NOT exclude players; DLC 6.0 ids 2001-2002 map to dt0f.img
+    eb = build_edit()
+    pids = list(eb.pidx.keys())
+    a0, a1, a2 = eb.padr(pids[0]), eb.padr(pids[1]), eb.padr(pids[2])
+    # Player 0: high nibble 0x2 (like Pepe 0x2523), preset face 1315, preset hair 1315
+    struct.pack_into("<HH", eb.data, a0 + 168, 0x2523, 0x2523)
+    eb.data[a0 + 167] |= 0x40
+    eb.data[a0 + 218] |= 0x20
+    # Player 1: DLC 6.0 face 2001 (high nibble 0x1, like Otsu 0x17d1), standard hair 55 (bit 6 = 0 -> dt0d #219)
+    struct.pack_into("<HH", eb.data, a1 + 168, 0xE037, 0x17D1)
+    eb.data[a1 + 167] &= ~0x40
+    eb.data[a1 + 218] |= 0x20
+    # Player 2: build face (id 1, high nibble 0xD) -> must NOT appear as preset face
+    struct.pack_into("<HH", eb.data, a2 + 168, 0xF070, 0xD001)
+    eb.data[a2 + 218] &= ~0x20
+
+    pf = faces13.player_faces(eb)
+    check(1315 in pf and pf[1315][1] == 1315, "high-nibble preset face & hair recognized")
+    check(2001 in pf and pf[2001][1] is None, "DLC 6.0 face id 2001 recognized")
+    check(1 not in pf, "build face id 1 excluded from preset faces")
+
+    fo, ho, _ = faces13.all_face_owners(eb)
+    check(("dt0c.img", 1445) in fo and fo[("dt0c.img", 1445)][1] == ("dt0c.img", 5520), "dt0c face & preset hair mapped")
+    check(("dt0f.img", 156) in fo and fo[("dt0f.img", 156)][1] == ("dt0d.img", 219), "dt0f face & dt0d standard hair mapped")
+    check(("dt0c.img", 5520) in ho, "preset hair owner mapped")
+
+    # 2. DXT1 DDS encoder: exact PES 2013 size (87,528 B for 256x512 with 10 mipmaps) and readable by Pillow
+    im = Image.new("RGB", (256, 512), (200, 150, 120))
+    dds = facemaker13.encode_dds_dxt1(im)
+    check(len(dds) == 87528 and dds[:4] == b"DDS ", "DXT1 DDS 256x512 has exact PES 2013 size")
+    back = Image.open(io.BytesIO(dds)).convert("RGB")
+    r, g, b = back.getpixel((128, 256))
+    check(back.size == (256, 512) and abs(r - 200) < 12 and abs(g - 150) < 12 and abs(b - 120) < 12,
+          "DXT1 DDS decodes back to expected RGB")
+
+    # 3. blend_skin produces valid uint8 RGB
+    n = np.full((8, 8, 3), [180, 140, 120], np.uint8)
+    p = np.full((8, 8, 3), [210, 160, 130], np.float32)
+    out = facemaker13.blend_skin(n, p, np.full((8, 8), 0.9, np.float32), np.ones((8, 8), np.float32),
+                                 np.array([180, 140, 120], np.float32), np.array([210, 160, 130], np.float32),
+                                 facemaker13.FaceColour(match=50, softness=20, brightness=5, warmth=5))
+    check(out.shape == (8, 8, 3) and out.dtype == np.uint8, "blend_skin output valid")
+
+    # 4. gdb13.set_face backs up, comments out old entry, and appends new entry
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "GDB", "faces"))
+        mp = os.path.join(d, "GDB", "faces", "map.txt")
+        open(mp, "w", encoding="utf-8").write('7511, "old/face.bin", "old/hair.bin"\n')
+        gdb13.set_face(d, 7511, r"OTPE\7511_MESSI\face.bin", r"OTPE\7511_MESSI\hair.bin", stamp="test")
+        rows = gdb13.read_faces(d)
+        check(len(rows) == 1 and rows[0][0] == 7511 and rows[0][1].endswith(os.path.join("OTPE", "7511_MESSI", "face.bin")),
+              "gdb13.set_face replaces active entry")
+        check(os.path.isfile(mp + ".bak-test") and "#7511," in open(mp, encoding="utf-8").read(),
+              "gdb13.set_face keeps backup and comments out previous line")
+
+
 if __name__ == "__main__":
     crypt_tests()
     eb = build_edit()
@@ -536,4 +599,5 @@ if __name__ == "__main__":
     kitmaker_test()
     league_test()
     pesleague_test()
+    faces_and_facemaker_test()
     print("ALL OK")
