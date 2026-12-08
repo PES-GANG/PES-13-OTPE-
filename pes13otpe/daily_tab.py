@@ -191,8 +191,12 @@ class FetchWorker(QThread):
     def run(self):
         plans, logs = [], []
         reserved = set()
-        # Learn preferred FotMob league names per PES 2013 league as clubs resolve
+        # Learn preferred FotMob league names per PES 2013 league from existing & newly resolved links
         learned_leagues = {}
+        for k0, lnk0 in self.links.items():
+            lg0 = self.league_of_key.get(k0, "")
+            if lg0 and lnk0.get("league"):
+                learned_leagues.setdefault(lg0, set()).add(lnk0["league"])
         total = len(self.targets)
         mode_lbl = "avg 6 matches" if self.lineup_mode == "avg6" else "last XI"
         for i, (key, src, team) in enumerate(self.targets):
@@ -222,8 +226,8 @@ class FetchWorker(QThread):
                         hit = ds._best_fotmob_match(tname, prefer_leagues=pref_lgs)
                         if hit is not None:
                             live = ds.fetch_fotmob_team(hit[0], use_cache=self.use_cache, lineup_mode=self.lineup_mode)
-                            ds.save_link(key, hit[0], hit[1], source="fotmob")
-                            self.links[key] = {"source": "fotmob", "id": hit[0], "name": hit[1]}
+                            ds.save_link(key, hit[0], hit[1], source="fotmob", league=hit[2])
+                            self.links[key] = {"source": "fotmob", "id": hit[0], "name": hit[1], "league": hit[2]}
                             if pes_lg and hit[2]:
                                 learned_leagues.setdefault(pes_lg, set()).add(hit[2])
                             self.club_linked.emit(key)
@@ -307,6 +311,10 @@ class AutoLinkWorker(QThread):
     def run(self):
         logs = []
         learned_leagues = {}
+        for k0, lnk0 in self.links.items():
+            lg0 = self.league_of_key.get(k0, "")
+            if lg0 and lnk0.get("league"):
+                learned_leagues.setdefault(lg0, set()).add(lnk0["league"])
         total = len(self.targets)
         for i, (key, _, team) in enumerate(self.targets):
             if self._cancel:
@@ -321,8 +329,8 @@ class AutoLinkWorker(QThread):
             try:
                 hit = ds._best_fotmob_match(tname, prefer_leagues=learned_leagues.get(pes_lg))
                 if hit is not None:
-                    ds.save_link(key, hit[0], hit[1], source="fotmob")
-                    self.links[key] = {"source": "fotmob", "id": hit[0], "name": hit[1]}
+                    ds.save_link(key, hit[0], hit[1], source="fotmob", league=hit[2])
+                    self.links[key] = {"source": "fotmob", "id": hit[0], "name": hit[1], "league": hit[2]}
                     if pes_lg and hit[2]:
                         learned_leagues.setdefault(pes_lg, set()).add(hit[2])
                     self.club_linked.emit(key)
@@ -385,18 +393,21 @@ class DailyTab(QWidget):
         b_all = QPushButton("Check visible")
         b_none = QPushButton("Uncheck all")
         self.b_autolink = QPushButton("Auto-link")
-        self.b_link = QPushButton("Link URL/ID...")
+        self.b_autolink.setToolTip("Automatically match checked/selected unlinked clubs (FotMob primary, Transfermarkt secondary)")
+        self.b_link = QPushButton("Manual link...")
+        self.b_link.setToolTip("Manually paste a FotMob ID/URL or Transfermarkt club URL (or clear link) for the selected club")
         b_prompt = QPushButton("Copy AI Prompt")
         b_import = QPushButton("Import AI JSON...")
 
         sel_row = QHBoxLayout()
         sel_row.addWidget(b_all)
         sel_row.addWidget(b_none)
-        src_row = QHBoxLayout()
-        src_row.addWidget(self.b_autolink)
-        src_row.addWidget(self.b_link)
-        src_row.addWidget(b_prompt)
-        src_row.addWidget(b_import)
+        link_row = QHBoxLayout()
+        link_row.addWidget(self.b_autolink)
+        link_row.addWidget(self.b_link)
+        ai_row = QHBoxLayout()
+        ai_row.addWidget(b_prompt)
+        ai_row.addWidget(b_import)
 
         left = QVBoxLayout()
         left.addWidget(QLabel("PES 2013 clubs by league (check to update)"))
@@ -404,7 +415,8 @@ class DailyTab(QWidget):
         left.addWidget(self.filter)
         left.addLayout(sel_row)
         left.addWidget(self.club_list, 1)
-        left.addLayout(src_row)
+        left.addLayout(link_row)
+        left.addLayout(ai_row)
 
         # ---- Right: options, preview table, actions, log ----
         self.cb_bio = QCheckBox("Update bio (age, height, nationality, foot)")

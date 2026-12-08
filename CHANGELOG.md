@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.45
+
+- **Daily Updater: dedicated `Auto-link` and `Manual link...` button row** — separated the two linking buttons onto their own clear full-width row above `Copy AI Prompt` / `Import AI JSON...`, and persisted matched FotMob league names in `fotmob_links.json` so subsequent `Auto-link` runs keep league-aware disambiguation across sessions.
+
 ## 0.0.44
 
 - **Daily Updater: fixed auto-linking & club list UI sync**:

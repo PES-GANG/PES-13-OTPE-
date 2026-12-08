@@ -125,12 +125,14 @@ def load_links():
         return {}
 
 
-def save_link(team_key, fotmob_id, label="", *, source="fotmob", slug=""):
+def save_link(team_key, fotmob_id, label="", *, source="fotmob", slug="", league=""):
     links = load_links()
     if fotmob_id:
         entry = {"source": source, "id": int(fotmob_id), "name": label}
         if slug:
             entry["slug"] = slug
+        if league:
+            entry["league"] = league
         links[str(team_key)] = entry
     else:
         links.pop(str(team_key), None)
