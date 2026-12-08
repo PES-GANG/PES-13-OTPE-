@@ -2,11 +2,12 @@
 updated daily from FotMob or AI-assisted JSON import (ported from PES-GANG/pes6-daily-updater)."""
 
 from PySide6.QtCore import QThread, Qt, Signal
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from . import daily_sources as ds, daily_updater as du, steal
+from . import daily_sources as ds, daily_updater as du, pesleague, steal
 
 
 class FetchWorker(QThread):
@@ -120,7 +121,8 @@ class DailyTab(QWidget):
         self.plans = []
         self.worker = None
 
-        # ---- Left: checkable PES 2013 clubs ----
+        # ---- Left: league selector + checkable PES 2013 clubs ordered by league ----
+        self.league_combo = QComboBox()
         self.filter = QLineEdit(placeholderText="Filter clubs...")
         self.club_list = QListWidget()
         b_all = QPushButton("Check visible")
@@ -138,7 +140,8 @@ class DailyTab(QWidget):
         src_row.addWidget(b_import)
 
         left = QVBoxLayout()
-        left.addWidget(QLabel("PES 2013 clubs (check the ones to update)"))
+        left.addWidget(QLabel("PES 2013 clubs by league (check to update)"))
+        left.addWidget(self.league_combo)
         left.addWidget(self.filter)
         left.addLayout(sel_row)
         left.addWidget(self.club_list, 1)
@@ -200,6 +203,7 @@ class DailyTab(QWidget):
         root.addLayout(left, 1)
         root.addLayout(right, 2)
 
+        self.league_combo.currentIndexChanged.connect(lambda _: self.apply_filter())
         self.filter.textChanged.connect(self.apply_filter)
         b_all.clicked.connect(lambda: self.check_visible(True))
         b_none.clicked.connect(lambda: self.check_visible(False))
@@ -224,47 +228,107 @@ class DailyTab(QWidget):
     def _source_of(self, k):
         return self.main.eb if k < 0 else self.main.libs[k]
 
+    def _grouped_clubs(self):
+        """Return [(league_name, [(k, src, team)])] ordered by PES 2013 league (EDIT.bin + Libertadores)."""
+        groups = []
+        eb = self.main.eb
+        if eb is None:
+            return groups
+        placed = set()
+        for lg in pesleague.leagues(eb):
+            items = []
+            for tid in lg.ids:
+                t = eb.teams.get(tid)
+                if t is not None and t.s_idx is not None and not t.national():
+                    items.append((-1, eb, t))
+                    placed.add(tid)
+            if items:
+                groups.append((lg.name, items))
+        other = [(-1, eb, t) for t in eb.squad_teams() if not t.national() and t.id not in placed]
+        if other:
+            groups.append(("Other clubs", other))
+        for k, lib in enumerate(getattr(self.main, "libs", [])):
+            items = [(k, lib, t) for t in lib.squad_teams() if not t.national()]
+            if items:
+                lbl = getattr(lib, "title", None) or getattr(lib, "short", "Copa Libertadores")
+                groups.append((lbl, items))
+        return groups
+
     def fill_clubs(self):
         checked = set()
         for i in range(self.club_list.count()):
             it = self.club_list.item(i)
-            if it.checkState() == Qt.Checked:
+            if it.data(Qt.UserRole) and it.checkState() == Qt.Checked:
                 checked.add(it.data(Qt.UserRole))
+        prev_lg = self.league_combo.currentText()
         self.club_list.clear()
+        self.league_combo.blockSignals(True)
+        self.league_combo.clear()
+        self.league_combo.addItem("All leagues")
         if self.main.eb is None:
+            self.league_combo.blockSignals(False)
             return
         links = ds.load_links()
         ais = ds.load_ai_imports()
-        for k, src in [(-1, self.main.eb)] + list(enumerate(getattr(self.main, "libs", []))):
-            for t in src.squad_teams():
-                if t.national():
-                    continue
+        groups = self._grouped_clubs()
+        hdr_font = QFont()
+        hdr_font.setBold(True)
+        for lg_name, items in groups:
+            self.league_combo.addItem(lg_name)
+            hdr = QListWidgetItem("── %s (%d) ──" % (lg_name, len(items)))
+            hdr.setFlags(Qt.NoItemFlags)
+            hdr.setFont(hdr_font)
+            hdr.setForeground(QBrush(QColor(150, 190, 235)))
+            hdr.setData(Qt.UserRole, None)
+            hdr.setData(Qt.UserRole + 2, lg_name)
+            self.club_list.addItem(hdr)
+            for k, src, t in items:
                 key = self._team_key(k, t.id)
-                tag = "  [%s]" % src.short if k >= 0 else ""
                 if key in links:
                     badge = "  [FotMob #%d]" % links[key]["id"]
                 elif key in ais:
                     badge = "  [AI]"
                 else:
                     badge = ""
-                it = QListWidgetItem(t.name() + tag + badge)
+                it = QListWidgetItem("  " + t.name() + badge)
                 it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
                 it.setCheckState(Qt.Checked if key in checked else Qt.Unchecked)
                 it.setData(Qt.UserRole, key)
                 it.setData(Qt.UserRole + 1, (k, t.id))
+                it.setData(Qt.UserRole + 2, lg_name)
                 self.club_list.addItem(it)
+        idx = self.league_combo.findText(prev_lg)
+        if idx >= 0:
+            self.league_combo.setCurrentIndex(idx)
+        self.league_combo.blockSignals(False)
         self.apply_filter()
 
     def apply_filter(self):
+        lg = self.league_combo.currentText()
         q = steal.norm(self.filter.text())
+        all_lg = lg in ("", "All leagues")
+        # Show headers only when at least one club in that league is visible
+        visible_in_lg = set()
         for i in range(self.club_list.count()):
             it = self.club_list.item(i)
-            it.setHidden(bool(q) and q not in steal.norm(it.text()))
+            if it.data(Qt.UserRole) is None:
+                continue
+            it_lg = it.data(Qt.UserRole + 2)
+            ok = (all_lg or it_lg == lg) and (not q or q in steal.norm(it.text()))
+            it.setHidden(not ok)
+            if ok:
+                visible_in_lg.add(it_lg)
+        for i in range(self.club_list.count()):
+            it = self.club_list.item(i)
+            if it.data(Qt.UserRole) is None:
+                it.setHidden(it.data(Qt.UserRole + 2) not in visible_in_lg)
 
     def check_visible(self, state):
         st = Qt.Checked if state else Qt.Unchecked
         for i in range(self.club_list.count()):
             it = self.club_list.item(i)
+            if it.data(Qt.UserRole) is None:
+                continue
             if not state or not it.isHidden():
                 it.setCheckState(st)
 
@@ -272,14 +336,14 @@ class DailyTab(QWidget):
         out = []
         for i in range(self.club_list.count()):
             it = self.club_list.item(i)
-            if it.checkState() == Qt.Checked:
+            if it.data(Qt.UserRole) is not None and it.checkState() == Qt.Checked:
                 key = it.data(Qt.UserRole)
                 k, tid = it.data(Qt.UserRole + 1)
                 src = self._source_of(k)
                 t = src.teams.get(tid)
                 if t is not None:
                     out.append((key, src, t))
-        if not out and self.club_list.currentItem() is not None:
+        if not out and self.club_list.currentItem() is not None and self.club_list.currentItem().data(Qt.UserRole) is not None:
             it = self.club_list.currentItem()
             key = it.data(Qt.UserRole)
             k, tid = it.data(Qt.UserRole + 1)
@@ -291,7 +355,7 @@ class DailyTab(QWidget):
 
     def link_fotmob(self):
         it = self.club_list.currentItem()
-        if it is None:
+        if it is None or it.data(Qt.UserRole) is None:
             QMessageBox.information(self, "Daily Updater", "Select a club in the list first.")
             return
         key = it.data(Qt.UserRole)

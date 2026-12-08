@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.35
+
+- **Daily Updater: clubs grouped and ordered by PES 2013 league** (with league headers and a league filter dropdown matching `EDIT.bin` leagues + Copa Libertadores, so you can select and update a whole league in one click).
+
 ## 0.0.34
 
 - **New Daily Updater tab** (ported from [PES-GANG/pes6-daily-updater](https://github.com/PES-GANG/pes6-daily-updater) for PES 2013 `EDIT.bin` and Copa Libertadores databases):
