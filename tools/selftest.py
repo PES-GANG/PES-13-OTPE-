@@ -607,6 +607,11 @@ def daily_updater_test():
     check(len(pl.slots) == 12 and pl.roles == du.FORMATIONS["4-2-3-1"], "Daily Updater plan built with 4-2-3-1 roles")
     summary = du.apply_club(pl, eb_for_nations=eb)
     check("4-2-3-1" in summary and eb.roles(team) == du.FORMATIONS["4-2-3-1"], "Daily Updater applied formation & squad")
+    blk = eb.tadr(team) + E.FORM_OFF
+    xy = [(eb.data[blk + 4 + 2 * i], eb.data[blk + 5 + 2 * i]) for i in range(10)]
+    expected_xy = [(d, x) for _, d, x in du.FORMATION_SPECS["4-2-3-1"][1:]]
+    check(xy == expected_xy and 23 in eb.roles(team) and 26 in eb.roles(team) and 22 in eb.roles(team),
+          "Daily Updater wrote doc 03 role codes and 10 (depth, across) pitch coordinates")
     sq_pids = [p for p, _ in eb.squad(team) if p]
     check(len(sq_pids) == 12 and eb.takers(team)[6] == pl.captain_slot, "Daily Updater wrote 12 players and captain")
 

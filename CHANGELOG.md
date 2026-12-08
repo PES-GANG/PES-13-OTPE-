@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.36
+
+- **Fixed Daily Updater formations on the pitch**:
+  - Corrected all PES 2013 formation role codes to match `doc 03` (`22=LMF`, `23=RMF`, `24/26/28=AMF`, left/center/right `CB`/`DMF`/`CMF`/`CF`).
+  - Now writes all 10 `(depth, across)` pitch coordinates (`FORM_OFF + 4..24` across all 4 formation copies in `EDIT.bin`, and compact tactics in Libertadores) so players line up in their real formation instead of inheriting the previous formation's XY coordinates.
+
 ## 0.0.35
 
 - **Daily Updater: clubs grouped and ordered by PES 2013 league** (with league headers and a league filter dropdown matching `EDIT.bin` leagues + Copa Libertadores, so you can select and update a whole league in one click).

@@ -13,43 +13,70 @@ POS_TO_REG = {
     "LM": 7, "RM": 8, "CAM": 9, "LW": 10, "RW": 11, "SS": 12, "ST": 13,
 }
 
-# PES 2013 formation role codes (doc 03): 0=GK, 3=CB, 8=LB, 9=RB, 14=DMF, 17=CMF, 19=LMF, 21=RMF, 22=AMF, 29=LWF, 30=RWF, 35=SS, 38=CF
+# PES 2013 formation role codes (pes-2013-conocimietnos doc 03):
+# 0=GK, 1/3/7=CB (L/C/R), 8=LB, 9=RB, 10/12/14=DMF (L/C/R), 17/19/21=CMF (L/C/R),
+# 22=LMF, 23=RMF, 24/26/28=AMF (L/C/R), 29=LWF, 30=RWF, 31/33/35=SS (L/C/R), 36/38/40=CF (L/C/R)
 ROLE_NAME = {
-    0: "GK", 3: "CB", 8: "LB", 9: "RB", 14: "DMF", 17: "CMF",
-    19: "LMF", 21: "RMF", 22: "AMF", 29: "LWF", 30: "RWF", 35: "SS", 38: "CF",
+    0: "GK",
+    1: "CB", 2: "CB", 3: "CB", 4: "CWP", 7: "CB",
+    8: "LB", 9: "RB",
+    10: "DMF", 11: "DMF", 12: "DMF", 14: "DMF",
+    17: "CMF", 18: "CMF", 19: "CMF", 20: "CMF", 21: "CMF",
+    22: "LMF", 23: "RMF",
+    24: "AMF", 25: "AMF", 26: "AMF", 28: "AMF",
+    29: "LWF", 30: "RWF",
+    31: "SS", 32: "SS", 33: "SS", 35: "SS",
+    36: "CF", 37: "CF", 38: "CF", 40: "CF",
 }
 
-FORMATIONS = {
-    "4-2-3-1": [0, 9, 3, 3, 8, 14, 14, 21, 22, 19, 38],
-    "4-3-3":   [0, 9, 3, 3, 8, 14, 17, 17, 30, 38, 29],
-    "4-4-2":   [0, 9, 3, 3, 8, 21, 17, 17, 19, 38, 38],
-    "4-1-4-1": [0, 9, 3, 3, 8, 14, 21, 17, 17, 19, 38],
-    "4-3-1-2": [0, 9, 3, 3, 8, 14, 17, 17, 22, 38, 38],
-    "4-4-1-1": [0, 9, 3, 3, 8, 21, 17, 17, 19, 35, 38],
-    "4-1-2-1-2": [0, 9, 3, 3, 8, 14, 21, 19, 22, 38, 38],
-    "3-5-2":   [0, 3, 3, 3, 21, 14, 17, 17, 19, 38, 38],
-    "3-4-3":   [0, 3, 3, 3, 21, 17, 17, 19, 30, 38, 29],
-    "3-4-2-1": [0, 3, 3, 3, 21, 17, 17, 19, 22, 22, 38],
-    "3-4-1-2": [0, 3, 3, 3, 21, 17, 17, 19, 22, 38, 38],
-    "5-3-2":   [0, 9, 3, 3, 3, 8, 17, 14, 17, 38, 38],
-    "5-4-1":   [0, 9, 3, 3, 3, 8, 21, 17, 17, 19, 38],
+# Each formation: 11 tuples of (role_code, depth, across).
+# Slot 0 = GK (no XY). Slots 1..10: depth 6..44 (own goal -> attack), across 0=left .. 50=center .. 100=right.
+FORMATION_SPECS = {
+    "4-2-3-1": [(0, 0, 50), (9, 13, 82), (7, 10, 62), (1, 10, 38), (8, 13, 18),
+                (14, 21, 61), (10, 21, 39), (23, 33, 82), (26, 33, 50), (22, 33, 18), (38, 42, 50)],
+    "4-3-3":   [(0, 0, 50), (9, 13, 82), (7, 10, 62), (1, 10, 38), (8, 13, 18),
+                (12, 21, 50), (21, 28, 67), (17, 28, 33), (30, 39, 82), (38, 42, 50), (29, 39, 18)],
+    "4-4-2":   [(0, 0, 50), (9, 13, 82), (7, 10, 62), (1, 10, 38), (8, 13, 18),
+                (23, 27, 83), (21, 25, 61), (17, 25, 39), (22, 27, 17), (40, 42, 62), (36, 42, 38)],
+    "4-1-4-1": [(0, 0, 50), (9, 13, 82), (7, 10, 62), (1, 10, 38), (8, 13, 18),
+                (12, 20, 50), (23, 31, 83), (21, 29, 62), (17, 29, 38), (22, 31, 17), (38, 42, 50)],
+    "4-3-1-2": [(0, 0, 50), (9, 13, 82), (7, 10, 62), (1, 10, 38), (8, 13, 18),
+                (12, 21, 50), (21, 26, 68), (17, 26, 32), (26, 34, 50), (40, 42, 62), (36, 42, 38)],
+    "4-4-1-1": [(0, 0, 50), (9, 13, 82), (7, 10, 62), (1, 10, 38), (8, 13, 18),
+                (23, 28, 83), (21, 24, 61), (17, 24, 39), (22, 28, 17), (33, 35, 50), (38, 43, 50)],
+    "4-1-2-1-2": [(0, 0, 50), (9, 13, 82), (7, 10, 62), (1, 10, 38), (8, 13, 18),
+                  (12, 20, 50), (23, 27, 76), (22, 27, 24), (26, 34, 50), (40, 42, 62), (36, 42, 38)],
+    "3-5-2":   [(0, 0, 50), (7, 10, 71), (3, 9, 50), (1, 10, 29),
+                (23, 25, 84), (12, 20, 50), (21, 28, 65), (17, 28, 35), (22, 25, 16), (40, 42, 62), (36, 42, 38)],
+    "3-4-3":   [(0, 0, 50), (7, 10, 71), (3, 9, 50), (1, 10, 29),
+                (23, 26, 84), (21, 24, 61), (17, 24, 39), (22, 26, 16), (30, 39, 80), (38, 42, 50), (29, 39, 20)],
+    "3-4-2-1": [(0, 0, 50), (7, 10, 71), (3, 9, 50), (1, 10, 29),
+                (23, 25, 84), (21, 23, 61), (17, 23, 39), (22, 25, 16), (28, 34, 65), (24, 34, 35), (38, 42, 50)],
+    "3-4-1-2": [(0, 0, 50), (7, 10, 71), (3, 9, 50), (1, 10, 29),
+                (23, 25, 84), (21, 23, 61), (17, 23, 39), (22, 25, 16), (26, 34, 50), (40, 42, 62), (36, 42, 38)],
+    "5-3-2":   [(0, 0, 50), (9, 15, 84), (7, 10, 69), (3, 9, 50), (1, 10, 31), (8, 15, 16),
+                (21, 26, 66), (12, 22, 50), (17, 26, 34), (40, 42, 62), (36, 42, 38)],
+    "5-4-1":   [(0, 0, 50), (9, 15, 84), (7, 10, 69), (3, 9, 50), (1, 10, 31), (8, 15, 16),
+                (23, 29, 82), (21, 26, 61), (17, 26, 39), (22, 29, 18), (38, 42, 50)],
 }
+
+FORMATIONS = {k: [r for r, _, _ in v] for k, v in FORMATION_SPECS.items()}
 
 # Which canonical positions fit each PES 2013 role best
 ROLE_COMPAT = {
     0:  ("GK",),
-    3:  ("CB", "CDM", "LB", "RB"),
+    1:  ("CB", "LB", "CDM", "RB"), 3: ("CB", "CDM", "LB", "RB"), 7: ("CB", "RB", "CDM", "LB"),
     8:  ("LB", "LM", "CB", "RB"),
     9:  ("RB", "RM", "CB", "LB"),
-    14: ("CDM", "CM", "CB", "CAM"),
-    17: ("CM", "CDM", "CAM", "LM", "RM"),
-    19: ("LM", "LW", "LB", "CM", "CAM"),
-    21: ("RM", "RW", "RB", "CM", "CAM"),
-    22: ("CAM", "CM", "SS", "LW", "RW"),
+    10: ("CDM", "CM", "CB", "CAM"), 12: ("CDM", "CM", "CB", "CAM"), 14: ("CDM", "CM", "CB", "CAM"),
+    17: ("CM", "CDM", "CAM", "LM", "RM"), 19: ("CM", "CDM", "CAM", "LM", "RM"), 21: ("CM", "CDM", "CAM", "RM", "LM"),
+    22: ("LM", "LW", "LB", "CM", "CAM"),
+    23: ("RM", "RW", "RB", "CM", "CAM"),
+    24: ("CAM", "CM", "LM", "LW", "SS"), 26: ("CAM", "CM", "SS", "LW", "RW"), 28: ("CAM", "CM", "RM", "RW", "SS"),
     29: ("LW", "LM", "SS", "ST", "RW"),
     30: ("RW", "RM", "SS", "ST", "LW"),
-    35: ("SS", "ST", "CAM", "LW", "RW"),
-    38: ("ST", "SS", "LW", "RW", "CAM"),
+    31: ("SS", "ST", "CAM", "LW", "RW"), 33: ("SS", "ST", "CAM", "LW", "RW"), 35: ("SS", "ST", "CAM", "RW", "LW"),
+    36: ("ST", "SS", "LW", "RW", "CAM"), 38: ("ST", "SS", "LW", "RW", "CAM"), 40: ("ST", "SS", "RW", "LW", "CAM"),
 }
 
 
@@ -440,11 +467,26 @@ def apply_club(plan, eb_for_nations=None):
 
     src.set_squad(team, squad_entries)
 
-    # Update formation roles & captain
+    # Update formation roles, (depth, across) pitch positions (all 4 copies in EDIT.bin, or compact tactics in Lib) & captain
     if plan.update_formation and team.t_idx is not None and len(plan.roles) == 11:
+        spec = FORMATION_SPECS.get(plan.live.formation)
         if hasattr(src, "tadr"):
-            a = src.tadr(team) + E.FORM_OFF + 24
-            src.data[a:a + 11] = bytes(r & 0xFF for r in plan.roles)
+            # EDIT.bin: 4 copies of 196-byte formation block at FORM_OFF + 196*c (doc 03)
+            for c in range(4):
+                blk = src.tadr(team) + E.FORM_OFF + c * E.FORM_LEN
+                src.data[blk + 24:blk + 35] = bytes(r & 0xFF for r in plan.roles)
+                if spec is not None:
+                    for i in range(10):
+                        _, d, x = spec[i + 1]
+                        src.data[blk + 4 + 2 * i] = d & 0xFF
+                        src.data[blk + 5 + 2 * i] = x & 0xFF
+        elif hasattr(src, "tactics") and team.t_idx is not None:
+            # Libertadores compact 132-byte tactics (doc 17): roles at +79..90, depth +90..100, across +100..110
+            off = team.t_idx * 132
+            src.tactics[off + 79:off + 90] = bytes(r & 0xFF for r in plan.roles)
+            if spec is not None:
+                src.tactics[off + 90:off + 100] = bytes(spec[i + 1][1] & 0xFF for i in range(10))
+                src.tactics[off + 100:off + 110] = bytes(spec[i + 1][2] & 0xFF for i in range(10))
         tk = list(src.takers(team))
         if len(tk) >= 7:
             tk[6] = plan.captain_slot
