@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.44
+
+- **Daily Updater: fixed auto-linking & club list UI sync**:
+  - Added a dedicated **`Auto-link`** button (next to `Link URL/ID...`) that auto-links checked/selected clubs in seconds (FotMob primary → Transfermarkt secondary) and updates each club's `[FotMob #...]` / `[TM #...]` badge **live in place** without jumping the scroll position or touching other rows.
+  - Manual linking (`Link URL/ID...`) now updates **only that single row** in place (no full list reload, no scroll jump, no race condition with background workers).
+  - Improved FotMob auto-matching: handles reversed suffixes (`CD Everton` → `Everton CD`), strips trailing city qualifiers (`San Luis de Quillota` → `San Luis`, `San Marcos de Arica` → `San Marcos`), uses sibling-club league context to avoid foreign homonyms (like English Everton or Scottish Rangers), and filters out Transfermarkt placeholder search rows (`-tm` / `---`).
+
 ## 0.0.43
 
 - **Daily Updater: FotMob (primary) + Transfermarkt (secondary) with unified squad, lineup & ability pipeline**:

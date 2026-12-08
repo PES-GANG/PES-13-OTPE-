@@ -169,18 +169,20 @@ class PitchWidget(QWidget):
 
 
 class FetchWorker(QThread):
-    """Background worker that resolves FotMob / AI squads and builds dry-run ClubUpdatePlans."""
+    """Background worker that resolves FotMob (primary) / Transfermarkt (secondary) / AI squads."""
     progress = Signal(int, int, str)
+    club_linked = Signal(str)               # team_key updated in fotmob_links.json
     finished_plans = Signal(list, list)     # ([ClubUpdatePlan], [log_lines])
 
-    def __init__(self, targets, opts, links, ai_imports, use_cache=True, lineup_mode="last"):
+    def __init__(self, targets, opts, links, ai_imports, use_cache=True, lineup_mode="last", league_of_key=None):
         super().__init__()
         self.targets = targets              # [(key, src, team)]
         self.opts = opts
-        self.links = links
+        self.links = dict(links)
         self.ai_imports = ai_imports
         self.use_cache = use_cache
         self.lineup_mode = lineup_mode
+        self.league_of_key = dict(league_of_key or {})
         self._cancel = False
 
     def cancel(self):
@@ -189,6 +191,8 @@ class FetchWorker(QThread):
     def run(self):
         plans, logs = [], []
         reserved = set()
+        # Learn preferred FotMob league names per PES 2013 league as clubs resolve
+        learned_leagues = {}
         total = len(self.targets)
         mode_lbl = "avg 6 matches" if self.lineup_mode == "avg6" else "last XI"
         for i, (key, src, team) in enumerate(self.targets):
@@ -196,6 +200,7 @@ class FetchWorker(QThread):
                 logs.append("Cancelled by user.")
                 break
             tname = team.name()
+            pes_lg = self.league_of_key.get(key, "")
             self.progress.emit(i, total, "Fetching %s (%d/%d, %s)..." % (tname, i + 1, total, mode_lbl))
             live = None
             fm_err = None
@@ -213,10 +218,15 @@ class FetchWorker(QThread):
                 # 2. Primary auto-search: ALWAYS FotMob first (skip national teams unless explicitly linked)
                 elif not team.national():
                     try:
-                        hit = ds._best_fotmob_match(tname)
+                        pref_lgs = learned_leagues.get(pes_lg)
+                        hit = ds._best_fotmob_match(tname, prefer_leagues=pref_lgs)
                         if hit is not None:
                             live = ds.fetch_fotmob_team(hit[0], use_cache=self.use_cache, lineup_mode=self.lineup_mode)
                             ds.save_link(key, hit[0], hit[1], source="fotmob")
+                            self.links[key] = {"source": "fotmob", "id": hit[0], "name": hit[1]}
+                            if pes_lg and hit[2]:
+                                learned_leagues.setdefault(pes_lg, set()).add(hit[2])
+                            self.club_linked.emit(key)
                     except Exception as e:
                         fm_err = e
 
@@ -231,6 +241,8 @@ class FetchWorker(QThread):
                                 live = tm_live
                                 if key not in self.links:
                                     ds.save_link(key, tm_hit[1], tm_hit[2], source="tm", slug=tm_hit[0])
+                                    self.links[key] = {"source": "tm", "id": tm_hit[1], "name": tm_hit[2], "slug": tm_hit[0]}
+                                    self.club_linked.emit(key)
                     except Exception as e:
                         if fm_err is None:
                             fm_err = e
@@ -276,6 +288,65 @@ class FetchWorker(QThread):
         self.finished_plans.emit(plans, logs)
 
 
+class AutoLinkWorker(QThread):
+    """Fast worker that auto-links unlinked clubs (FotMob primary -> Transfermarkt secondary) without downloading full squads."""
+    progress = Signal(int, int, str)
+    club_linked = Signal(str)
+    finished_links = Signal(list)
+
+    def __init__(self, targets, links, league_of_key=None):
+        super().__init__()
+        self.targets = targets
+        self.links = dict(links)
+        self.league_of_key = dict(league_of_key or {})
+        self._cancel = False
+
+    def cancel(self):
+        self._cancel = True
+
+    def run(self):
+        logs = []
+        learned_leagues = {}
+        total = len(self.targets)
+        for i, (key, _, team) in enumerate(self.targets):
+            if self._cancel:
+                logs.append("Auto-link cancelled.")
+                break
+            tname = team.name()
+            if key in self.links or team.national():
+                continue
+            pes_lg = self.league_of_key.get(key, "")
+            self.progress.emit(i, total, "Auto-linking %s (%d/%d)..." % (tname, i + 1, total))
+            linked = False
+            try:
+                hit = ds._best_fotmob_match(tname, prefer_leagues=learned_leagues.get(pes_lg))
+                if hit is not None:
+                    ds.save_link(key, hit[0], hit[1], source="fotmob")
+                    self.links[key] = {"source": "fotmob", "id": hit[0], "name": hit[1]}
+                    if pes_lg and hit[2]:
+                        learned_leagues.setdefault(pes_lg, set()).add(hit[2])
+                    self.club_linked.emit(key)
+                    logs.append("[FotMob] %s -> %s (#%d, %s)" % (tname, hit[1], hit[0], hit[2] or "?"))
+                    linked = True
+            except Exception:
+                pass
+            if not linked:
+                try:
+                    tm_hit = ds._best_tm_match(tname)
+                    if tm_hit is not None:
+                        ds.save_link(key, tm_hit[1], tm_hit[2], source="tm", slug=tm_hit[0])
+                        self.links[key] = {"source": "tm", "id": tm_hit[1], "name": tm_hit[2], "slug": tm_hit[0]}
+                        self.club_linked.emit(key)
+                        logs.append("[TM] %s -> %s (#%d)" % (tname, tm_hit[2], tm_hit[1]))
+                        linked = True
+                except Exception:
+                    pass
+            if not linked:
+                logs.append("[MISS] %s: no automatic FotMob or Transfermarkt match." % tname)
+        self.progress.emit(total, total, "Auto-link done.")
+        self.finished_links.emit(logs)
+
+
 class AiImportDialog(QDialog):
     """Paste ChatGPT / Gemini / Claude JSON answer and import into ai_imports.json."""
 
@@ -313,7 +384,8 @@ class DailyTab(QWidget):
         self.club_list = QListWidget()
         b_all = QPushButton("Check visible")
         b_none = QPushButton("Uncheck all")
-        b_link = QPushButton("Link FotMob / TM URL...")
+        self.b_autolink = QPushButton("Auto-link")
+        self.b_link = QPushButton("Link URL/ID...")
         b_prompt = QPushButton("Copy AI Prompt")
         b_import = QPushButton("Import AI JSON...")
 
@@ -321,7 +393,8 @@ class DailyTab(QWidget):
         sel_row.addWidget(b_all)
         sel_row.addWidget(b_none)
         src_row = QHBoxLayout()
-        src_row.addWidget(b_link)
+        src_row.addWidget(self.b_autolink)
+        src_row.addWidget(self.b_link)
         src_row.addWidget(b_prompt)
         src_row.addWidget(b_import)
 
@@ -424,7 +497,8 @@ class DailyTab(QWidget):
         self.preview_club.currentIndexChanged.connect(self._show_pitch_index)
         b_all.clicked.connect(lambda: self.check_visible(True))
         b_none.clicked.connect(lambda: self.check_visible(False))
-        b_link.clicked.connect(self.link_fotmob)
+        self.b_autolink.clicked.connect(self.run_autolink)
+        self.b_link.clicked.connect(self.link_fotmob)
         b_prompt.clicked.connect(self.copy_ai_prompt)
         b_import.clicked.connect(self.import_ai_json)
         self.b_preview.clicked.connect(self.run_preview)
@@ -471,8 +545,34 @@ class DailyTab(QWidget):
                 groups.append((lbl, items))
         return groups
 
+    def _badge_for(self, key, links, ais):
+        if key in links:
+            lnk = links[key]
+            if lnk.get("source") == "tm":
+                return "  [TM #%d]" % lnk["id"]
+            return "  [FotMob #%d]" % lnk["id"]
+        if key in ais:
+            return "  [AI]"
+        return ""
+
+    def _update_club_item(self, key):
+        """Update ONLY the single QListWidgetItem for `key` in place (no scroll jump, no selection loss)."""
+        links = ds.load_links()
+        ais = ds.load_ai_imports()
+        for i in range(self.club_list.count()):
+            it = self.club_list.item(i)
+            if it.data(Qt.UserRole) == key:
+                k, tid = it.data(Qt.UserRole + 1)
+                t = self._source_of(k).teams.get(tid)
+                if t is not None:
+                    it.setText("  " + t.name() + self._badge_for(key, links, ais))
+                break
+
     def fill_clubs(self):
         checked = set()
+        cur_item = self.club_list.currentItem()
+        cur_key = cur_item.data(Qt.UserRole) if cur_item is not None else None
+        scroll_val = self.club_list.verticalScrollBar().value()
         for i in range(self.club_list.count()):
             it = self.club_list.item(i)
             if it.data(Qt.UserRole) and it.checkState() == Qt.Checked:
@@ -490,6 +590,7 @@ class DailyTab(QWidget):
         groups = self._grouped_clubs()
         hdr_font = QFont()
         hdr_font.setBold(True)
+        restore_item = None
         for lg_name, items in groups:
             self.league_combo.addItem(lg_name)
             hdr = QListWidgetItem("── %s (%d) ──" % (lg_name, len(items)))
@@ -501,28 +602,23 @@ class DailyTab(QWidget):
             self.club_list.addItem(hdr)
             for k, src, t in items:
                 key = self._team_key(k, t.id)
-                if key in links:
-                    lnk = links[key]
-                    if lnk.get("source") == "tm":
-                        badge = "  [TM #%d]" % lnk["id"]
-                    else:
-                        badge = "  [FotMob #%d]" % lnk["id"]
-                elif key in ais:
-                    badge = "  [AI]"
-                else:
-                    badge = ""
-                it = QListWidgetItem("  " + t.name() + badge)
+                it = QListWidgetItem("  " + t.name() + self._badge_for(key, links, ais))
                 it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
                 it.setCheckState(Qt.Checked if key in checked else Qt.Unchecked)
                 it.setData(Qt.UserRole, key)
                 it.setData(Qt.UserRole + 1, (k, t.id))
                 it.setData(Qt.UserRole + 2, lg_name)
                 self.club_list.addItem(it)
+                if cur_key and key == cur_key:
+                    restore_item = it
         idx = self.league_combo.findText(prev_lg)
         if idx >= 0:
             self.league_combo.setCurrentIndex(idx)
         self.league_combo.blockSignals(False)
         self.apply_filter()
+        if restore_item is not None:
+            self.club_list.setCurrentItem(restore_item)
+        self.club_list.verticalScrollBar().setValue(scroll_val)
 
     def apply_filter(self):
         lg = self.league_combo.currentText()
@@ -599,19 +695,59 @@ class DailyTab(QWidget):
             return
         if not text.strip():
             ds.save_link(key, None)
-            self.fill_clubs()
+            self._update_club_item(key)
             return
         tm = ds.parse_tm_url(text)
         if tm is not None:
             ds.save_link(key, tm[1], team.name(), source="tm", slug=tm[0])
-            self.fill_clubs()
+            self._update_club_item(key)
             return
         fid = ds.parse_fotmob_id(text)
         if fid is None:
             QMessageBox.warning(self, "Daily Updater", "Could not find a FotMob ID or Transfermarkt club URL in '%s'." % text)
             return
         ds.save_link(key, fid, team.name(), source="fotmob")
-        self.fill_clubs()
+        self._update_club_item(key)
+
+    def _league_map(self):
+        out = {}
+        for i in range(self.club_list.count()):
+            it = self.club_list.item(i)
+            key = it.data(Qt.UserRole)
+            if key is not None:
+                out[key] = it.data(Qt.UserRole + 2) or ""
+        return out
+
+    def run_autolink(self):
+        if self.main.eb is None:
+            QMessageBox.warning(self, "Daily Updater", "Open your PES 2013 EDIT.bin at the top first.")
+            return
+        targets = self._selected_targets()
+        if not targets:
+            QMessageBox.information(self, "Daily Updater", "Check or select at least one club on the left.")
+            return
+        self.b_preview.setEnabled(False)
+        self.b_autolink.setEnabled(False)
+        self.b_link.setEnabled(False)
+        self.b_stop.setEnabled(True)
+        self.pbar.setRange(0, len(targets))
+        self.pbar.setValue(0)
+        self.pbar.setVisible(True)
+        self.log.clear()
+        self.worker = AutoLinkWorker(targets, ds.load_links(), league_of_key=self._league_map())
+        self.worker.progress.connect(self._on_progress)
+        self.worker.club_linked.connect(self._update_club_item)
+        self.worker.finished_links.connect(self._on_autolink_done)
+        self.worker.start()
+
+    def _on_autolink_done(self, logs):
+        self.b_preview.setEnabled(True)
+        self.b_autolink.setEnabled(True)
+        self.b_link.setEnabled(True)
+        self.b_stop.setEnabled(False)
+        self.pbar.setVisible(False)
+        self.log.setPlainText("\n".join(logs) if logs else "All selected clubs were already linked.")
+        self.main.status.setText("Auto-link finished (%d result(s))." % len(logs))
 
     def copy_ai_prompt(self):
         targets = self._selected_targets()
@@ -653,6 +789,8 @@ class DailyTab(QWidget):
         self.table.setRowCount(0)
         self.log.clear()
         self.b_preview.setEnabled(False)
+        self.b_autolink.setEnabled(False)
+        self.b_link.setEnabled(False)
         self.b_apply.setEnabled(False)
         self.b_stop.setEnabled(True)
         self.pbar.setRange(0, len(targets))
@@ -669,8 +807,10 @@ class DailyTab(QWidget):
             targets, opts, ds.load_links(), ds.load_ai_imports(),
             use_cache=self.cb_cache.isChecked(),
             lineup_mode=self.lineup_combo.currentData() or "last",
+            league_of_key=self._league_map(),
         )
         self.worker.progress.connect(self._on_progress)
+        self.worker.club_linked.connect(self._update_club_item)
         self.worker.finished_plans.connect(self._on_finished)
         self.worker.start()
 
@@ -704,11 +844,12 @@ class DailyTab(QWidget):
     def _on_finished(self, plans, logs):
         self.plans = plans
         self.b_preview.setEnabled(True)
+        self.b_autolink.setEnabled(True)
+        self.b_link.setEnabled(True)
         self.b_stop.setEnabled(False)
         self.b_apply.setEnabled(bool(plans))
         self.pbar.setVisible(False)
         self.log.setPlainText("\n".join(logs))
-        self.fill_clubs()
 
         self.preview_club.blockSignals(True)
         self.preview_club.clear()

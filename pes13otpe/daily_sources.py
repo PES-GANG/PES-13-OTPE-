@@ -193,29 +193,70 @@ def search_fotmob_team(query):
     return out
 
 
-def _best_fotmob_match(club_name):
-    """Find the best FotMob team id for `club_name` (trying clean name, then stripped prefixes like CD/FC/CA)."""
-    queries = [club_name]
-    stripped = re.sub(r"^(c\.?d\.?|c\.?a\.?|f\.?c\.?|s\.?c\.?|a\.?c\.?|u\.?d\.?|r\.?c\.?d\.?|club\s+deportivo|club\s+atletico)\s+",
-                      "", club_name, flags=re.I).strip()
-    if stripped and stripped.lower() != club_name.lower():
-        queries.append(stripped)
-    want = steal.norm(club_name)
+def _best_fotmob_match(club_name, prefer_leagues=None):
+    """Find the best FotMob (fotmob_id, name, league) for `club_name`.
+
+    Handles:
+      - Club prefixes (CD/CSD/CA/FC/SC/AC/UD/RCD/Club Deportivo/Club Atlético).
+      - Trailing city qualifiers ('San Luis de Quillota' -> 'San Luis', 'San Marcos de Arica' -> 'San Marcos').
+      - Reversed suffix forms ('CD Everton' -> 'Everton CD').
+      - League disambiguation using `prefer_leagues` (set of normalized league names from sibling clubs).
+    """
+    pref = {steal.norm(x) for x in (prefer_leagues or ()) if x}
+    m_pref = re.match(
+        r"^(c\.?s\.?d\.?|c\.?d\.?|c\.?a\.?|f\.?c\.?|s\.?c\.?|a\.?c\.?|u\.?d\.?|r\.?c\.?d\.?|club\s+deportivo|club\s+atletico)\s+(.+)$",
+        club_name.strip(), flags=re.I,
+    )
+    prefix_tok = re.sub(r"\.", "", m_pref.group(1)).upper() if m_pref else ""
+    stripped = m_pref.group(2).strip() if m_pref else club_name.strip()
+    no_city = re.sub(r"\s+de\s+[A-ZÁÉÍÓÚÑ][\wÁÉÍÓÚÑáéíóúñ\s-]+$", "", stripped).strip()
+
+    queries = []
+    for q in (
+        club_name.strip(),
+        ("%s %s" % (stripped, prefix_tok)) if prefix_tok in ("CD", "FC", "CA", "SC") else "",
+        stripped,
+        no_city,
+    ):
+        if q and q.lower() not in [x.lower() for x in queries]:
+            queries.append(q)
+
+    want_set = {steal.norm(x) for x in (club_name, stripped, no_city) if x}
     want_s = steal.norm(stripped)
+    want_nc = steal.norm(no_city)
+
+    # Collect candidates across queries (stop early only if we get an exact match in a preferred league)
+    cands = {}
     for q in queries:
         hits = search_fotmob_team(q)
-        if not hits:
-            continue
-        # Prefer exact normalized match, then substring match, then top FotMob suggestion
-        for tid, nm, lg in hits:
-            if steal.norm(nm) in (want, want_s):
-                return tid, nm, lg
-        for tid, nm, lg in hits:
-            n = steal.norm(nm)
-            if want_s and (want_s in n or n in want_s):
-                return tid, nm, lg
-        return hits[0]
-    return None
+        for rank, (tid, nm, lg) in enumerate(hits):
+            if tid not in cands:
+                cands[tid] = (tid, nm, lg, rank)
+        # If we already have a strong exact hit (and either no league preference or a league-matched hit), stop early
+        if any(
+            steal.norm(nm) in want_set and (not pref or steal.norm(lg) in pref)
+            for _, nm, lg, _ in cands.values()
+        ):
+            break
+
+    if not cands:
+        return None
+
+    def _score(item):
+        tid, nm, lg, rank = item
+        n = steal.norm(nm)
+        lg_n = steal.norm(lg)
+        # Skip women's / youth teams unless explicitly requested
+        is_w_or_u = bool(re.search(r"\((w|f)\)|\bu\d{2}\b|\bwomen\b", nm, flags=re.I)) and not re.search(r"\((w|f)\)|\bu\d{2}\b|\bwomen\b", club_name, flags=re.I)
+        lg_match = 1 if (pref and lg_n in pref) else 0
+        exact = 2 if n in want_set else (1 if (want_s and (want_s in n or n in want_s)) or (want_nc and (want_nc in n or n in want_nc)) else 0)
+        return (not is_w_or_u, lg_match, exact, -rank)
+
+    best = max(cands.values(), key=_score)
+    # Guard against foreign homonyms when we had to drop a city qualifier ('Rangers de Talca' -> 'Rangers' Premiership)
+    if no_city != stripped and pref and steal.norm(best[2]) not in pref and steal.norm(best[1]) == want_nc:
+        return None
+    return best[0], best[1], best[2]
 
 
 def _fotmob_pos_from_id(pos_id, usual_id=None):
@@ -751,6 +792,9 @@ def search_transfermarkt_team(query):
         vid = int(m.group(3) or m.group(5) or 0)
         if not vid or vid in seen or not name:
             continue
+        # Skip Transfermarkt placeholder/garbage links (e.g. slug='-tm', title='---')
+        if slug.startswith("-") or not re.search(r"[A-Za-z0-9]", name):
+            continue
         # Skip obvious youth/reserve teams unless explicitly asked
         if re.search(r"\b(u\d{2}|b|ii|reserves|youth|juvenil)\b", name, flags=re.I) and not re.search(r"\b(u\d{2}|b|ii)\b", q, flags=re.I):
             continue
@@ -762,7 +806,7 @@ def search_transfermarkt_team(query):
 def _best_tm_match(club_name):
     """Find best Transfermarkt (slug, verein_id, name) for `club_name`."""
     queries = [club_name]
-    stripped = re.sub(r"^(c\.?d\.?|c\.?a\.?|f\.?c\.?|s\.?c\.?|a\.?c\.?|u\.?d\.?|r\.?c\.?d\.?|club\s+deportivo|club\s+atletico)\s+",
+    stripped = re.sub(r"^(c\.?s\.?d\.?|c\.?d\.?|c\.?a\.?|f\.?c\.?|s\.?c\.?|a\.?c\.?|u\.?d\.?|r\.?c\.?d\.?|club\s+deportivo|club\s+atletico)\s+",
                       "", club_name, flags=re.I).strip()
     if stripped and stripped.lower() != club_name.lower():
         queries.append(stripped)
