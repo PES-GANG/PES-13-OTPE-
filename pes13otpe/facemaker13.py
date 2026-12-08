@@ -60,27 +60,58 @@ class FaceColour:
         return s
 
 
-def blend_skin(native, photo, alpha, edge, donor, desired, settings=FaceColour()):
-    """Composite RGB skin texture with smooth white-balance & skin-tone matching."""
+def _rgb_to_ycbcr(rgb):
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    y = 0.299 * r + 0.587 * g + 0.114 * b
+    cb = -0.168736 * r - 0.331264 * g + 0.5 * b
+    cr = 0.5 * r - 0.418688 * g - 0.081312 * b
+    return np.stack([y, cb, cr], axis=-1)
+
+
+def _ycbcr_to_rgb(ycc):
+    y, cb, cr = ycc[..., 0], ycc[..., 1], ycc[..., 2]
+    r = y + 1.402 * cr
+    g = y - 0.344136 * cb - 0.714136 * cr
+    b = y + 1.772 * cb
+    return np.stack([r, g, b], axis=-1)
+
+
+def blend_skin(native, photo, alpha, edge, donor, desired, settings=FaceColour(),
+               donor_std=None, desired_std=None):
+    """Composite RGB skin texture using YCbCr chroma-balanced skin matching so indoor yellow/blue
+    casts never create orange beards or yellow eye rings while keeping crisp likeness in the face interior."""
     match = settings.match / 100.0
     donor_f = np.asarray(donor, np.float32)
     desired_f = np.asarray(desired, np.float32)
     target = donor_f
     if settings.target is not None:
         target = np.frombuffer(bytes.fromhex(settings.target[1:]), dtype=np.uint8).astype(np.float32)
-    # Tint surrounding uncovered template skin (ears, scalp, neck) toward photo tone when match < 1
-    automatic = 0.85 * np.clip(desired_f - donor_f, -45.0, 45.0)
+
+    # Tint uncovered template skin (forehead, ears, neck) gently toward photo tone when match < 1
+    automatic = 0.80 * np.clip(desired_f - donor_f, -40.0, 40.0)
     tint = (1.0 - match) * automatic
     distance = np.linalg.norm((native.astype(np.float32) - donor_f) / np.array([105.0, 85.0, 80.0], np.float32), axis=-1)
     base = np.clip(native.astype(np.float32) + np.exp(-(distance ** 2))[..., None] * tint, 0.0, 255.0)
 
-    # Smooth multiplicative white-balance + additive tone match so yellow indoor photos match template skin naturally
-    ratio = np.clip((target + 16.0) / (desired_f + 16.0), 0.72, 1.38)
-    photo_f = photo.astype(np.float32)
-    balanced = photo_f * (1.0 + match * (ratio - 1.0))
+    # YCbCr mean + chroma-spread matching (removes yellow/orange cast while preserving beard & brow contrast)
+    p_ycc = _rgb_to_ycbcr(photo.astype(np.float32))
+    d_ycc = _rgb_to_ycbcr(desired_f)
+    t_ycc = _rgb_to_ycbcr(target)
+    if donor_std is not None and desired_std is not None:
+        # Dampen excess chroma spread (Cb/Cr) when photo has harsh warm/cool cast
+        scale_c = np.clip(donor_std / np.maximum(desired_std, 4.0), 0.55, 1.25)
+        scale = np.array([1.0, float(scale_c[1]), float(scale_c[2])], np.float32)
+    else:
+        scale = np.array([1.0, 0.85, 0.85], np.float32)
+    matched_ycc = (p_ycc - d_ycc) * (1.0 + match * (scale - 1.0)) + (d_ycc + match * (t_ycc - d_ycc))
+    balanced = np.clip(_ycbcr_to_rgb(matched_ycc), 0.0, 255.0)
+
     adjustment = settings.brightness + np.array([0.75, 0.0, -0.75], np.float32) * settings.warmth
     colour = np.clip(balanced + adjustment, 0.0, 255.0)
-    opacity = (alpha * (1.0 - (settings.softness / 100.0) * (1.0 - edge)))[..., None]
+    # Keep full opacity in the interior (edge ~ 1) and feather only along the outer boundary
+    soft = settings.softness / 100.0
+    feather = np.clip(edge + (1.0 - soft) * (1.0 - edge), 0.0, 1.0)
+    opacity = (alpha * feather)[..., None]
     return np.clip(base * (1.0 - opacity) + colour * opacity, 0.0, 255.0).astype(np.uint8)
 
 
@@ -434,6 +465,12 @@ def _fit_shape_warp(xyz_lm, photo_lm):
         rbf_w, rbf_p = np.zeros((k, 3)), np.zeros((4, 3))
 
     chin_y = float(xyz[17, 1]) if len(xyz) >= 18 else float(xyz[-1, 1])
+    # Rigged eyelid and lip-seal pivots: keep vertices right on the lips & eyelids locked so PES 2013
+    # facial animations never pinch or pucker the mouth in-game (same rule as AKralani registration.py)
+    if len(xyz) >= 19:
+        pivots = xyz[[0, 1, 2, 3, 11, 12, 13, 14]]
+    else:
+        pivots = xyz[[0, 1, 3, 4]]
 
     def warp(pos, strength=1.0):
         p = np.asarray(pos, np.float64)
@@ -442,11 +479,12 @@ def _fit_shape_warp(xyz_lm, photo_lm):
         a = (p - centre) / face_scale
         d = np.linalg.norm(a[:, None, :] - xn[None, :, :], axis=-1)
         raw = d @ rbf_w + a @ rbf_p[:3] + rbf_p[3]
-        raw = np.clip(raw, -0.008, 0.008)
-        # Protect neck socket (below chin) and back of scalp (z < 0.02) so head fits body & hair cleanly
+        raw = np.clip(raw, -0.007, 0.007)
         neck_gate = np.clip((p[:, 1] - (chin_y - 0.012)) / 0.028, 0.0, 1.0)
         front_gate = np.clip((p[:, 2] - 0.010) / 0.055, 0.0, 1.0)
-        gate = (neck_gate * front_gate)[:, None]
+        piv_dist = np.min(np.linalg.norm(p[:, None, :] - pivots[None, :, :], axis=-1), axis=1)
+        piv_gate = np.clip(piv_dist / 0.018, 0.05, 1.0)
+        gate = (neck_gate * front_gate * piv_gate)[:, None]
         return (p + float(strength) * raw * gate).astype(np.float32)
 
     return warp
@@ -559,7 +597,8 @@ def make_sculpt_warp(xyz_lm, sculpt, base_warp=None, shape_fit=0.0):
 class BakedFace:
     """Holds intermediate UV-baked skin layers and 3D shape warp so colour & sculpt adjustments update live."""
 
-    def __init__(self, template_bin, meshes, native_rgba, photo_rgb, alpha, edge, donor, desired, warp_fn=None, xyz_lm=None):
+    def __init__(self, template_bin, meshes, native_rgba, photo_rgb, alpha, edge, donor, desired,
+                 warp_fn=None, xyz_lm=None, donor_std=None, desired_std=None):
         self.template_bin = template_bin
         self.meshes = meshes
         self.native_rgba = native_rgba      # H x W x 4 uint8
@@ -568,6 +607,8 @@ class BakedFace:
         self.edge = edge                    # H x W float32
         self.donor = donor                  # (3,) float32
         self.desired = desired              # (3,) float32
+        self.donor_std = donor_std
+        self.desired_std = desired_std
         self.warp_fn = warp_fn
         self.xyz_lm = xyz_lm if xyz_lm is not None else template_landmarks(meshes)
 
@@ -594,6 +635,7 @@ class BakedFace:
         out[:, :, :3] = blend_skin(
             self.native_rgba[:, :, :3], self.photo_rgb, self.alpha, self.edge,
             self.donor, self.desired, settings,
+            donor_std=self.donor_std, desired_std=self.desired_std,
         )
         return Image.fromarray(out, "RGBA")
 
@@ -795,16 +837,30 @@ def bake_face(template_bin, photo_img, photo_lm):
         raise ValueError("Not enough visible skin projected from the photo. Check the 7 landmark positions.")
     photo_rgb = native_rgba[:, :, :3].astype(np.float32).copy()
     photo_rgb[valid_px] = sums[valid_px] / weights[valid_px, None]
-    alpha = np.where(valid_px, 0.96 * np.clip(weights / 0.25, 0.0, 1.0), 0.0).astype(np.float32)
 
-    # Smooth UV alpha & soft_edge with Gaussian feathering so cheek/jaw transitions never show a hard seam
+    # Measure YCbCr chroma spread on valid projected skin vs template skin for clean cast removal
+    d_ycc_all = _rgb_to_ycbcr(native_rgba[valid_px, :3].astype(np.float32))
+    p_ycc_all = _rgb_to_ycbcr(photo_rgb[valid_px])
+    donor_std = np.std(d_ycc_all, axis=0).astype(np.float32)
+    desired_std = np.std(p_ycc_all, axis=0).astype(np.float32)
+
+    # Gentle detail sharpening on the projected photo so waist-up portraits stay crisp in PES 2013
+    sharp_im = Image.fromarray(np.clip(photo_rgb, 0, 255).astype(np.uint8), "RGB").filter(
+        ImageFilter.UnsharpMask(radius=1.2, percent=65, threshold=2)
+    )
+    photo_rgb = np.asarray(sharp_im, np.float32)
+
+    alpha = np.where(valid_px, 0.99 * np.clip(weights / 0.18, 0.0, 1.0), 0.0).astype(np.float32)
+    # Keep interior full-opacity and feather only the outer transition smoothly
     alpha_im = Image.fromarray(np.clip(alpha * 255.0, 0, 255).astype(np.uint8), "L")
-    alpha = np.minimum(alpha, np.asarray(alpha_im.filter(ImageFilter.GaussianBlur(radius=4)), np.float32) / 255.0)
+    alpha = np.minimum(alpha, np.asarray(alpha_im.filter(ImageFilter.GaussianBlur(radius=3)), np.float32) / 255.0)
     edge_im = Image.fromarray(np.clip(soft_edge * 255.0, 0, 255).astype(np.uint8), "L")
-    soft_edge = np.asarray(edge_im.filter(ImageFilter.GaussianBlur(radius=5)), np.float32) / 255.0
+    soft_edge = np.asarray(edge_im.filter(ImageFilter.GaussianBlur(radius=4)), np.float32) / 255.0
+    # Boost interior edge weight so brows, nose, cheeks and beard render at full likeness
+    soft_edge = np.clip(soft_edge * 1.45, 0.0, 1.0)
 
     return BakedFace(template_bin, meshes, native_rgba, photo_rgb, alpha, soft_edge, donor, desired,
-                     warp_fn=warp_fn, xyz_lm=xyz_lm)
+                     warp_fn=warp_fn, xyz_lm=xyz_lm, donor_std=donor_std, desired_std=desired_std)
 
 
 # ------------------------------------------------------------------ DXT1 (BC1) DDS encoder & WESYS repacker

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.33
+
+- **Face Maker: in-game mouth & eyelid pivot protection** — locks `KTMDL` vertices near rigged eye corners and lip seal during 3D shape fitting so PES 2013 in-game facial animations never pinch or pucker the mouth.
+- **Face Maker: YCbCr chroma-spread skin transfer + crisp interior likeness** — matches both mean and chroma spread in YCbCr space to eliminate yellow eye rings and orange beard casts from warm indoor photos, keeps full interior opacity on brows/nose/cheeks/beard (feathering only the outer boundary), and adds gentle detail sharpening for waist-up portraits.
+
 ## 0.0.32
 
 - **Face Maker: exact PES 2013 anatomical landmark heights** — calibrated mouth (`y = -0.014 m`), nose base (`+0.009 m`), eyebrows (`+0.068 m`), and forehead (`+0.105 m`) directly against real PES 2013 `KTMDL` heads so lips, moustache and brows align cleanly without shifting upward.
