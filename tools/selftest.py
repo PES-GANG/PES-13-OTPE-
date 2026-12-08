@@ -615,6 +615,19 @@ def daily_updater_test():
     sq_pids = [p for p, _ in eb.squad(team) if p]
     check(len(sq_pids) == 12 and eb.takers(team)[6] == pl.captain_slot, "Daily Updater wrote 12 players and captain")
 
+    # Average of last 6 matches aggregation
+    base_xi = [("GK1", "GK"), ("RB1", "RB"), ("CB1", "CB"), ("CB2", "CB"), ("LB1", "LB"),
+               ("DM1", "CDM"), ("DM2", "CDM"), ("RM1", "RM"), ("AM1", "CAM"), ("LM1", "LM"), ("ST1", "ST")]
+    rot_xi = [("GK1", "GK"), ("YouthRB", "RB"), ("CB1", "CB"), ("CB2", "CB"), ("LB1", "LB"),
+              ("DM1", "CDM"), ("DM2", "CDM"), ("RM1", "RM"), ("AM1", "CAM"), ("LM1", "LM"), ("YouthST", "ST")]
+    matches = [{"formation": "4-2-3-1", "starters": base_xi, "captain": "CB1"}] * 5 + [
+        {"formation": "3-4-2-1", "starters": rot_xi, "captain": "GK1"}
+    ]
+    fmt, xi, cap, st_map = ds._build_avg_lineup(matches, [])
+    xi_names = [n for n, _ in xi]
+    check(fmt == "4-2-3-1" and cap == "CB1" and "RB1" in xi_names and "ST1" in xi_names and "YouthST" not in xi_names and st_map["gk1"] == 6,
+          "Daily Updater avg6 lineup picks most-used formation, captain, and regular starters over single-match rotation")
+
 
 if __name__ == "__main__":
     crypt_tests()

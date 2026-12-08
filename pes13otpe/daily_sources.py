@@ -88,6 +88,7 @@ class LivePlayer:
     rating: float = 0.0     # FotMob rating 0 or 5.0..9.5
     transfer_value: int = 0
     fotmob_id: int = 0
+    starts: int = 0         # Starts in recent matches (used by avg6 mode & bench ordering)
 
 
 @dataclass
@@ -191,8 +192,247 @@ def _best_fotmob_match(club_name):
     return None
 
 
-def fetch_fotmob_team(fotmob_id, use_cache=True):
-    """Fetch a club's live squad, formation, starting XI and captain from FotMob SSR __NEXT_DATA__."""
+def _fotmob_pos_from_id(pos_id, usual_id=None):
+    """Map FotMob numeric positionId (11..116) / usualPlayingPositionId (0..3) to canonical position."""
+    try:
+        pid = int(pos_id)
+    except (TypeError, ValueError):
+        pid = 0
+    if pid == 11:
+        return "GK"
+    if pid in (32, 51, 52):
+        return "RB"
+    if pid in (33, 34, 35, 36, 37):
+        return "CB"
+    if pid in (38, 58, 59):
+        return "LB"
+    if pid in (62, 71, 72):
+        return "RM"
+    if pid in (64, 65, 66):
+        return "CDM"
+    if pid in (68, 78, 79):
+        return "LM"
+    if pid in (73, 74, 75, 76, 77):
+        return "CM"
+    if pid in (82, 83, 103):
+        return "RW"
+    if pid in (84, 85, 86):
+        return "CAM"
+    if pid in (87, 88, 107):
+        return "LW"
+    if pid in (104, 105, 106):
+        return "SS"
+    if pid in (114, 115, 116):
+        return "ST"
+    try:
+        uid = int(usual_id)
+    except (TypeError, ValueError):
+        uid = -1
+    return {0: "GK", 1: "CB", 2: "CM", 3: "ST"}.get(uid, "CM")
+
+
+def _extract_next_data(html):
+    idx = html.find("__NEXT_DATA__")
+    if idx < 0:
+        return None
+    s = html.find(">", idx) + 1
+    e = html.find("</script>", s)
+    if s <= 0 or e <= s:
+        return None
+    return json.loads(html[s:e])
+
+
+def _fetch_fotmob_match_lineup(match_id, page_url, fotmob_id, use_cache=True):
+    """Fetch & cache a single finished FotMob match's lineup for `fotmob_id` -> {formation, starters, captain} or None."""
+    cpath = os.path.join(_cache_dir(), "fotmob_match_%s.json" % str(match_id))
+    lu = None
+    if use_cache and os.path.isfile(cpath):
+        try:
+            # Finished match lineups don't change; cache for 7 days
+            if time.time() - os.path.getmtime(cpath) < 7 * 24 * 3600:
+                with open(cpath, encoding="utf-8") as f:
+                    lu = json.load(f)
+        except (OSError, ValueError):
+            lu = None
+
+    if lu is None:
+        clean_path = (page_url or "").split("#")[0]
+        if not clean_path.startswith("/"):
+            return None
+        html = _http_get("https://www.fotmob.com" + clean_path, HEADERS_HTML, timeout=20)
+        nd = _extract_next_data(html)
+        if not isinstance(nd, dict):
+            return None
+        lu = (nd.get("props", {}).get("pageProps", {}).get("content") or {}).get("lineup")
+        if isinstance(lu, dict):
+            try:
+                with open(cpath, "w", encoding="utf-8") as f:
+                    json.dump(lu, f, ensure_ascii=False)
+            except OSError:
+                pass
+
+    if not isinstance(lu, dict):
+        return None
+    team_obj = None
+    for side in ("homeTeam", "awayTeam"):
+        cand = lu.get(side)
+        if isinstance(cand, dict) and int(cand.get("id") or 0) == int(fotmob_id):
+            team_obj = cand
+            break
+    if not isinstance(team_obj, dict):
+        return None
+
+    f_raw = str(team_obj.get("formation") or "").strip()
+    fm = re.search(r"\b\d+(?:-\d+){2,3}\b", f_raw)
+    formation = fm.group(0) if fm else ""
+    starters, captain = [], ""
+    for st in (team_obj.get("starters") or []):
+        if not isinstance(st, dict):
+            continue
+        sn = str(st.get("name") or "").strip()
+        if not sn:
+            continue
+        sp = _fotmob_pos_from_id(st.get("positionId"), st.get("usualPlayingPositionId"))
+        if not starters:
+            sp = "GK"
+        starters.append((sn, sp))
+        if st.get("isCaptain") or st.get("captain"):
+            captain = sn
+    if len(starters) < 11:
+        return None
+    return {"formation": formation, "starters": starters[:11], "captain": captain}
+
+
+# Canonical slot compatibility per formation for _build_avg_lineup (GK + 10 outfield slots)
+_AVG_SLOTS = {
+    "4-2-3-1": ["GK", "RB", "CB", "CB", "LB", "CDM", "CDM", "RM", "CAM", "LM", "ST"],
+    "4-3-3":   ["GK", "RB", "CB", "CB", "LB", "CDM", "CM", "CM", "RW", "ST", "LW"],
+    "4-4-2":   ["GK", "RB", "CB", "CB", "LB", "RM", "CM", "CM", "LM", "ST", "ST"],
+    "4-1-4-1": ["GK", "RB", "CB", "CB", "LB", "CDM", "RM", "CM", "CM", "LM", "ST"],
+    "4-4-1-1": ["GK", "RB", "CB", "CB", "LB", "RM", "CM", "CM", "LM", "CAM", "ST"],
+    "4-3-1-2": ["GK", "RB", "CB", "CB", "LB", "CM", "CDM", "CM", "CAM", "ST", "ST"],
+    "4-3-2-1": ["GK", "RB", "CB", "CB", "LB", "CM", "CDM", "CM", "CAM", "CAM", "ST"],
+    "3-5-2":   ["GK", "CB", "CB", "CB", "RM", "CDM", "CM", "CAM", "LM", "ST", "ST"],
+    "3-4-3":   ["GK", "CB", "CB", "CB", "RM", "CM", "CM", "LM", "RW", "ST", "LW"],
+    "3-4-2-1": ["GK", "CB", "CB", "CB", "RM", "CM", "CM", "LM", "CAM", "CAM", "ST"],
+    "3-4-1-2": ["GK", "CB", "CB", "CB", "RM", "CM", "CM", "LM", "CAM", "ST", "ST"],
+    "5-3-2":   ["GK", "RB", "CB", "CB", "CB", "LB", "CM", "CDM", "CM", "ST", "ST"],
+    "5-4-1":   ["GK", "RB", "CB", "CB", "CB", "LB", "RM", "CM", "CM", "LM", "ST"],
+}
+_SLOT_COMPAT = {
+    "GK":  ("GK",),
+    "RB":  ("RB", "CB", "RM"),
+    "LB":  ("LB", "CB", "LM"),
+    "CB":  ("CB", "RB", "LB", "CDM"),
+    "CDM": ("CDM", "CM", "CB"),
+    "CM":  ("CM", "CDM", "CAM", "RM", "LM"),
+    "CAM": ("CAM", "CM", "SS", "RW", "LW"),
+    "RM":  ("RM", "RW", "CAM", "RB", "CM"),
+    "LM":  ("LM", "LW", "CAM", "LB", "CM"),
+    "RW":  ("RW", "RM", "ST", "SS", "CAM"),
+    "LW":  ("LW", "LM", "ST", "SS", "CAM"),
+    "SS":  ("SS", "ST", "CAM", "RW", "LW"),
+    "ST":  ("ST", "SS", "RW", "LW", "CAM"),
+}
+
+
+def _build_avg_lineup(match_lineups, members):
+    """Aggregate up to N recent match lineups (oldest -> newest) into (formation, starting_xi, captain, starts_by_norm)."""
+    if not match_lineups:
+        return "", [], "", {}
+    form_counts = {}
+    cap_counts = {}
+    player_starts = {}
+    player_recency = {}
+    player_display = {}
+    player_pos_counts = {}
+
+    for rec_i, ml in enumerate(match_lineups):
+        w = rec_i + 1  # newer matches get slightly higher tie-breaker weight
+        fmt = ml.get("formation") or ""
+        if fmt:
+            cnt, last_w = form_counts.get(fmt, (0, 0))
+            form_counts[fmt] = (cnt + 1, max(last_w, w))
+        cap = ml.get("captain") or ""
+        if cap:
+            ck = steal.norm(cap)
+            cnt, last_w, _ = cap_counts.get(ck, (0, 0, cap))
+            cap_counts[ck] = (cnt + 1, max(last_w, w), cap)
+        for idx, (sn, sp) in enumerate(ml.get("starters") or []):
+            nk = steal.norm(sn)
+            if not nk:
+                continue
+            player_starts[nk] = player_starts.get(nk, 0) + 1
+            player_recency[nk] = player_recency.get(nk, 0) + w
+            player_display[nk] = sn
+            pc = player_pos_counts.setdefault(nk, {})
+            pos = "GK" if idx == 0 else sp
+            pc[pos] = pc.get(pos, 0) + 1
+
+    formation = max(form_counts.items(), key=lambda kv: (kv[1][0], kv[1][1]))[0] if form_counts else ""
+    captain = max(cap_counts.values(), key=lambda v: (v[0], v[1]))[2] if cap_counts else ""
+
+    # Rating & natural position lookup from current squad
+    sq_info = {steal.norm(m.name): m for m in (members or [])}
+    slot_roles = _AVG_SLOTS.get(formation, _AVG_SLOTS["4-2-3-1"])
+
+    def _slot_score(nk, slot_pos):
+        pc = player_pos_counts.get(nk) or {}
+        compat = _SLOT_COMPAT.get(slot_pos, (slot_pos,))
+        # Never put outfield in GK or GK in outfield unless forced
+        is_gk = (pc.get("GK", 0) > 0) or (sq_info.get(nk) and sq_info[nk].position == "GK")
+        if slot_pos == "GK" and not is_gk:
+            return (-100, 0, 0, 0.0)
+        if slot_pos != "GK" and is_gk:
+            return (-100, 0, 0, 0.0)
+
+        # Tier: 3 = started in exact slot_pos, 2 = started in compatible pos, 1 = natural squad pos compatible, 0 = other
+        exact_starts = pc.get(slot_pos, 0)
+        compat_starts = sum(pc.get(cp, 0) for cp in compat)
+        mem = sq_info.get(nk)
+        nat_compat = (mem is not None) and (mem.position in compat or any(ep in compat for ep in mem.extra_positions))
+        if exact_starts > 0:
+            tier = 3
+            pos_fit = exact_starts
+        elif compat_starts > 0:
+            tier = 2
+            pos_fit = compat_starts
+        elif nat_compat:
+            tier = 1
+            pos_fit = 0
+        else:
+            tier = 0
+            pos_fit = 0
+        tot = player_starts.get(nk, 0)
+        rec = player_recency.get(nk, 0)
+        rt = mem.rating if mem else 0.0
+        return (tier, pos_fit, tot, rec, rt)
+
+    # Pick 11 starters slot-by-slot (strictest slots first: GK, RB, LB, ST, then CB, CDM, CAM, RM, LM, CM)
+    order = sorted(range(11), key=lambda i: {"GK": 0, "RB": 1, "LB": 2, "ST": 3, "CB": 4, "CDM": 5}.get(slot_roles[i], 6))
+    picked = [None] * 11
+    used = set()
+    candidates = list(player_starts.keys())
+    for i in order:
+        spos = slot_roles[i]
+        avail = [nk for nk in candidates if nk not in used]
+        if not avail:
+            continue
+        best = max(avail, key=lambda nk: _slot_score(nk, spos))
+        picked[i] = (player_display[best], spos)
+        used.add(best)
+
+    starting_xi = [p for p in picked if p is not None]
+    return formation, starting_xi, captain, player_starts
+
+
+def fetch_fotmob_team(fotmob_id, use_cache=True, lineup_mode="last"):
+    """Fetch a club's live squad, formation, starting XI and captain from FotMob SSR __NEXT_DATA__.
+
+    lineup_mode:
+      - "last": uses overview.lastLineupStats (fast, single request).
+      - "avg6": aggregates the last 6 finished matches' lineups (most used formation & most started XI).
+    """
     cpath = os.path.join(_cache_dir(), "fotmob_%d.json" % int(fotmob_id))
     data = None
     if use_cache and os.path.isfile(cpath):
@@ -206,12 +446,9 @@ def fetch_fotmob_team(fotmob_id, use_cache=True):
     if data is None:
         url = "https://www.fotmob.com/teams/%d/overview/team" % int(fotmob_id)
         html = _http_get(url, HEADERS_HTML, timeout=25)
-        idx = html.find("__NEXT_DATA__")
-        if idx < 0:
+        nd = _extract_next_data(html)
+        if not isinstance(nd, dict):
             raise ValueError("FotMob page did not contain __NEXT_DATA__ for team %d" % fotmob_id)
-        s = html.find(">", idx) + 1
-        e = html.find("</script>", s)
-        nd = json.loads(html[s:e])
         fb = nd.get("props", {}).get("pageProps", {}).get("fallback", {})
         data = fb.get("team-%d" % int(fotmob_id))
         if not isinstance(data, dict):
@@ -227,7 +464,38 @@ def fetch_fotmob_team(fotmob_id, use_cache=True):
         except OSError:
             pass
 
-    return parse_fotmob_team(data, fotmob_id)
+    sq = parse_fotmob_team(data, fotmob_id)
+    if lineup_mode == "avg6":
+        all_fx = ((data.get("fixtures") or {}).get("allFixtures") or {}).get("fixtures") or []
+        finished = [m for m in all_fx if isinstance(m, dict) and (m.get("status") or {}).get("finished")]
+        match_lineups = []
+        for m in finished[-6:]:
+            mid = m.get("id")
+            purl = m.get("pageUrl")
+            if not mid or not purl:
+                continue
+            try:
+                ml = _fetch_fotmob_match_lineup(mid, purl, fotmob_id, use_cache=use_cache)
+                if ml:
+                    match_lineups.append(ml)
+            except Exception:
+                continue
+        if match_lineups:
+            fmt, xi, cap, starts_map = _build_avg_lineup(match_lineups, sq.members)
+            if fmt:
+                sq.formation = fmt
+            if xi:
+                sq.starting_xi = xi
+            if cap:
+                sq.captain = cap
+            for mem in sq.members:
+                mem.starts = starts_map.get(steal.norm(mem.name), 0)
+            sq.source = "FotMob (Avg %d matches)" % len(match_lineups)
+        else:
+            sq.source = "FotMob (Last XI)"
+    else:
+        sq.source = "FotMob (Last XI)"
+    return sq
 
 
 def parse_fotmob_team(data, fotmob_id=0):
@@ -312,7 +580,7 @@ def parse_fotmob_team(data, fotmob_id=0):
             sn = str(st.get("name") or "").strip()
             if not sn:
                 continue
-            sp = norm_pos(str(st.get("usualPlayingPositionId") or st.get("position") or ""))
+            sp = _fotmob_pos_from_id(st.get("positionId"), st.get("usualPlayingPositionId"))
             if not xi:
                 sp = "GK"
             xi.append((sn, sp))

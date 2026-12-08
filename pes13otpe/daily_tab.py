@@ -155,13 +155,14 @@ class FetchWorker(QThread):
     progress = Signal(int, int, str)
     finished_plans = Signal(list, list)     # ([ClubUpdatePlan], [log_lines])
 
-    def __init__(self, targets, opts, links, ai_imports, use_cache=True):
+    def __init__(self, targets, opts, links, ai_imports, use_cache=True, lineup_mode="last"):
         super().__init__()
         self.targets = targets              # [(key, src, team)]
         self.opts = opts
         self.links = links
         self.ai_imports = ai_imports
         self.use_cache = use_cache
+        self.lineup_mode = lineup_mode
         self._cancel = False
 
     def cancel(self):
@@ -171,23 +172,24 @@ class FetchWorker(QThread):
         plans, logs = [], []
         reserved = set()
         total = len(self.targets)
+        mode_lbl = "avg 6 matches" if self.lineup_mode == "avg6" else "last XI"
         for i, (key, src, team) in enumerate(self.targets):
             if self._cancel:
                 logs.append("Cancelled by user.")
                 break
             tname = team.name()
-            self.progress.emit(i, total, "Fetching %s (%d/%d)..." % (tname, i + 1, total))
+            self.progress.emit(i, total, "Fetching %s (%d/%d, %s)..." % (tname, i + 1, total, mode_lbl))
             live = None
             try:
                 # 1. Explicit FotMob link
                 if key in self.links:
                     fid = self.links[key]["id"]
-                    live = ds.fetch_fotmob_team(fid, use_cache=self.use_cache)
+                    live = ds.fetch_fotmob_team(fid, use_cache=self.use_cache, lineup_mode=self.lineup_mode)
                 # 2. Try FotMob auto-search (skip national teams unless explicitly linked)
                 elif not team.national():
                     hit = ds._best_fotmob_match(tname)
                     if hit is not None:
-                        live = ds.fetch_fotmob_team(hit[0], use_cache=self.use_cache)
+                        live = ds.fetch_fotmob_team(hit[0], use_cache=self.use_cache, lineup_mode=self.lineup_mode)
                         ds.save_link(key, hit[0], hit[1])
                 # 3. Fallback to AI import
                 if live is None and key in self.ai_imports:
@@ -297,6 +299,10 @@ class DailyTab(QWidget):
         self.cb_release.setChecked(True)
         self.cb_cache = QCheckBox("Use 12h FotMob cache")
         self.cb_cache.setChecked(True)
+        self.lineup_combo = QComboBox()
+        self.lineup_combo.addItem("Last Starting XI (FotMob)", "last")
+        self.lineup_combo.addItem("Average of last 6 matches (FotMob)", "avg6")
+        self.lineup_combo.setCurrentIndex(1)  # Default to Avg of last 6 matches to avoid single-match rotation
 
         opts1 = QHBoxLayout()
         opts1.addWidget(self.cb_bio)
@@ -304,6 +310,8 @@ class DailyTab(QWidget):
         opts1.addWidget(self.cb_cache)
         opts2 = QHBoxLayout()
         opts2.addWidget(self.cb_form)
+        opts2.addWidget(QLabel("Lineup:"))
+        opts2.addWidget(self.lineup_combo)
         opts2.addWidget(self.cb_release)
 
         self.b_preview = QPushButton("Preview (Dry Run)")
@@ -597,7 +605,11 @@ class DailyTab(QWidget):
             "formation": self.cb_form.isChecked(),
             "release": self.cb_release.isChecked(),
         }
-        self.worker = FetchWorker(targets, opts, ds.load_links(), ds.load_ai_imports(), use_cache=self.cb_cache.isChecked())
+        self.worker = FetchWorker(
+            targets, opts, ds.load_links(), ds.load_ai_imports(),
+            use_cache=self.cb_cache.isChecked(),
+            lineup_mode=self.lineup_combo.currentData() or "last",
+        )
         self.worker.progress.connect(self._on_progress)
         self.worker.finished_plans.connect(self._on_finished)
         self.worker.start()

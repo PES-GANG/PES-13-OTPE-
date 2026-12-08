@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.38
+
+- **Daily Updater: choose between `Last Starting XI (FotMob)` and `Average of last 6 matches (FotMob)`**:
+  - New **Lineup** selector in Daily Updater (defaults to **Average of last 6 matches** to avoid single-match cup/league rotation with youth players).
+  - Aggregates the last 6 finished FotMob matches (cached locally per match) to pick the most-used formation, most frequent captain, and the regular 11 starters slot-by-slot in their true positions.
+  - Fixed FotMob numeric `positionId` decoding (`11..116`) and sorted bench players (slots 12–32) by recent starts, FotMob rating and transfer value so first-team regulars always appear ahead of unrated youth players.
+
 ## 0.0.37
 
 - **Daily Updater: PES 2013-style Tactical Pitch preview in Dry Run** — shows the green striped pitch with all 11 starters plotted at their exact `(depth, across)` coordinates, colour-coded position badges (GK/DEF/MID/FWD), shirt numbers, captain armband `C`, formation label, bench/released list beside the pitch, and a club selector when previewing multiple clubs.

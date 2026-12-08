@@ -268,14 +268,18 @@ def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_fo
     ordered = []
     used_m = set()
 
-    # Place real Starting XI into slots 0..10
+    # Place real Starting XI into slots 0..10 (remembering tactical pos from FotMob/AI)
     xi_members = []
-    for xi_name, _ in live.starting_xi[:11]:
+    xi_tac_pos = {}
+    for xi_name, xi_pos in live.starting_xi[:11]:
         m_pool = [(idx, m.name) for idx, m in enumerate(live.members) if idx not in used_m]
         hit = match_name_in_pool(xi_name, m_pool)
         if hit is not None:
             used_m.add(hit)
-            xi_members.append(live.members[hit])
+            mem = live.members[hit]
+            xi_members.append(mem)
+            if xi_pos:
+                xi_tac_pos[id(mem)] = xi_pos
 
     # Assign XI members to the 11 formation roles (GK in slot 0)
     starters = [None] * 11
@@ -283,8 +287,8 @@ def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_fo
     # Fill remaining XI spots if FotMob/AI had fewer than 11 starters
     if len(pool_xi) < 11:
         rem = [m for idx, m in enumerate(live.members) if idx not in used_m]
-        # Prefer players with ratings / shirt numbers
-        rem.sort(key=lambda m: (m.rating > 0, m.shirt > 0, m.transfer_value), reverse=True)
+        # Prefer regular starters, then rated / valued / numbered first-team players
+        rem.sort(key=lambda m: (m.starts, m.rating > 0, m.rating, m.transfer_value, m.shirt > 0), reverse=True)
         for m in rem:
             if len(pool_xi) >= 11:
                 break
@@ -299,8 +303,11 @@ def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_fo
         for j, m in enumerate(pool_xi):
             if m is None:
                 continue
-            if m.position in compat:
-                sc = compat.index(m.position)
+            tpos = xi_tac_pos.get(id(m), "")
+            if tpos and tpos in compat:
+                sc = compat.index(tpos)
+            elif m.position in compat:
+                sc = compat.index(m.position) + (0.5 if tpos else 0)
             elif any(ep in compat for ep in m.extra_positions):
                 sc = 4
             elif rc == 0 and m.position != "GK":
@@ -318,9 +325,13 @@ def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_fo
     for m in starters:
         if m is not None:
             ordered.append(m)
-    for idx, m in enumerate(live.members):
-        if idx not in used_m and len(ordered) < E.SLOTS:
-            ordered.append(m)
+    # Sort bench players so regular starters & rated first-team players come before unrated youth players
+    bench = [m for idx, m in enumerate(live.members) if idx not in used_m]
+    bench.sort(key=lambda m: (m.starts, m.rating > 0, m.rating, m.transfer_value, m.shirt > 0), reverse=True)
+    for m in bench:
+        if len(ordered) >= E.SLOTS:
+            break
+        ordered.append(m)
 
     # Match each ordered LivePlayer to current squad -> global EDIT.bin -> free agent slot
     claimed = set(reserved)
