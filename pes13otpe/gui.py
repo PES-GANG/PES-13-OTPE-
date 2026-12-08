@@ -11,9 +11,9 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QPlainTextEdit, QProgressDialog, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from . import __version__, afs, assets, gamefiles, editbin as E, fl, flkits, kit13, league, libertadores, steal, teamio
+from . import __version__, afs, assets, gamefiles, editbin as E, fl, flkits, kit13, league, libertadores, pesleague, steal, teamio
 from .kits_tab import KitsTab
-from .league_dialog import LeagueDialog
+from .league_dialog import LeagueDialog, load_logo
 
 APP = "PES 13: OTPE"
 
@@ -640,13 +640,15 @@ class Main(QMainWindow):
         if self.eb is None or self.db is None:
             QMessageBox.information(self, APP, "Open your EDIT.bin and load Football Life first.")
             return
-        dlg = LeagueDialog(self, self.league_targets(), self.league.currentText())
+        dlg = LeagueDialog(self, self.league_targets(), self.league.currentText(), pesleague.leagues(self.eb))
         if not dlg.exec():
             return
         save_settings(self.settings)
         opt = {k: c.isChecked() for k, c in dlg.options.items()}
         place, use_ks = self.gdb_field.text(), None
-        needs_place = opt["emblem"] or opt["kits"] or any(k >= 0 for _, (k, _) in dlg.chosen())
+        lg, logo = dlg.pes_league(), dlg.logo_source
+        needs_place = (opt["emblem"] or opt["kits"] or logo is not None
+                       or any(k >= 0 for _, (k, _) in dlg.chosen()))
         if needs_place:
             use_ks = self.ask_kitserver(place)
             if use_ks is None:
@@ -665,6 +667,9 @@ class Main(QMainWindow):
             src = self.eb if k < 0 else self.libs[k]
             pairs.append((src, src.teams[tid], flt))
         report, done = self.run_league(pairs, use_ks, place, opt)
+        if done:
+            extra = self.league_look(lg, dlg.new_name(), logo, use_ks, place)
+            report = "\n".join(extra + ["", report]) if extra else report
         self.fill_pes()
         self.report.setPlainText(report)
         if done:
@@ -673,6 +678,26 @@ class Main(QMainWindow):
                 self.status.setText("Stolen, but not saved: close the game and press Save.")
         QMessageBox.information(self, APP, "League: %d of %d teams stolen. Details in the report box."
                                 % (done, len(pairs)))
+
+    def league_look(self, lg, name, logo, use_ks, place):
+        """The name and the logo of the PES 2013 league that was replaced. Returns report lines."""
+        out = []
+        if lg is None:
+            return out
+        if name:
+            pesleague.rename(self.eb, lg, name)
+            out.append("League \"%s\" renamed to \"%s\"." % (lg.name, name))
+        if logo:
+            img = load_logo(self.fl_game_files(), logo)
+            try:
+                if img is None:
+                    raise ValueError("the picture cannot be read")
+                if use_ks is False:
+                    raise ValueError("it needs kitserver (the original dt04.img is not changed)")
+                out.append("League logo written: %s" % pesleague.write_logo(place, lg.logo, img))
+            except (OSError, ValueError) as e:
+                out.append("League logo NOT written: %s" % e)
+        return out
 
     def run_league(self, pairs, use_ks, place, opt):
         """pairs: [(database, PES team, FL team)]. A team that fails is left as it was and the rest go on."""

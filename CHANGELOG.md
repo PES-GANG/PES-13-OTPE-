@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.19
+- **Fixed: emblems of unlicensed teams did not show in the game** (WE League, PES League, ...). Their emblem is
+  `emblem_8080_<id>_f`; the OTPE added an `_r` one that the game never reads. Stealing the emblem again fixes it.
+- **League stealer reads the PES 2013 leagues**: choose the one to replace (e.g. WE League) and every Football Life
+  club gets one of its places; the league can be renamed.
+- **League logo**: pick it from Football Life's competition logos or from a PNG (needs kitserver).
+
 ## 0.0.18
 - *Load from kitserver (GDB)* no longer reads the game files by itself: when the team has nothing in the GDB it asks.
   The preview says where the shown kit comes from (kitserver folder, `.img` entry, PNG or new kit).

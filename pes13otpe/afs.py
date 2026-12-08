@@ -2,7 +2,8 @@
 
 Emblem packs (dt04.img #77 in the original game, dt0f.img #2739 in patches) are a container saved without compression
 (`00 01 00 WESYS`, u32 body size, u32 0) whose items are compressed one by one (`00 00 01 WESYS`, u32 zlib size,
-u32 real size, zlib) and hold WE00 textures named emblem_8080_<team id, 4 digits>_r.
+u32 real size, zlib) and hold WE00 textures named emblem_8080_<team id, 4 digits>_r (licensed) or _f (the
+unlicensed teams: the game never reads an _r item for those).
 The .img files are never rewritten: changed entries go to the afs2fs folder (kitserver config.txt, [afs2fs] img.dir).
 """
 
@@ -214,8 +215,13 @@ def pack_item(we00, compressed=True):
 PACKS = (("dt04.img", 77, "emblems"), ("dt0f.img", 2739, "emblems"))
 
 
+def emblem_names(team_id):
+    """The names the team's emblem can have, the one the game prefers first."""
+    return ["emblem_8080_%04d_%s" % (team_id, s) for s in "fr"]
+
+
 def write_emblem(game_or_gdb, team_id, img, stamp=None):
-    """Puts img as emblem_8080_<id>_r in the game's emblem pack (dt04.img #77) through afs2fs, and in a patch's
+    """Puts img as the team's emblem in the game's emblem pack (dt04.img #77) through afs2fs, and in a patch's
     pack (dt0f.img #2739) when the patch has one. Returns report lines; raises ValueError when impossible."""
     stamp = stamp or time.strftime("%Y%m%d-%H%M%S")
     ks = kitserver_dir(game_or_gdb)
@@ -225,7 +231,6 @@ def write_emblem(game_or_gdb, team_id, img, stamp=None):
     roots = afs2fs_roots(ks)
     if not roots:
         raise ValueError("kitserver config.txt has no [afs2fs] img.dir")
-    name = "emblem_8080_%04d_r" % team_id
     rep = []
     for img_name, n, stem in PACKS:
         path = afs2fs_file(roots, img_name, n)
@@ -239,16 +244,17 @@ def write_emblem(game_or_gdb, team_id, img, stamp=None):
             continue                                  # dt0f #2739 is empty in the original game
         body, compressed = unpack_entry(src)
         c = Container(body)
-        it = c.find(name)
-        old_tag, item_compressed = b"\0\0", True
-        if it is not None and it[1]:
-            t = item_texture(it[1])
-            old_tag, item_compressed = t[4:6], _wesys(it[1])
-        new = pack_item(we00_8bit(img, 128, old_tag), item_compressed)
-        if it is not None:
-            it[1] = new
-        else:
-            c.items.append([name, new])
+        for name in [n for n in emblem_names(team_id) if c.find(n)] or ["emblem_8080_%04d_r" % team_id]:
+            it = c.find(name)
+            old_tag, item_compressed = b"\0\0", True
+            if it is not None and it[1]:
+                t = item_texture(it[1])
+                old_tag, item_compressed = t[4:6], _wesys(it[1])
+            new = pack_item(we00_8bit(img, 128, old_tag), item_compressed)
+            if it is not None:
+                it[1] = new
+            else:
+                c.items.append([name, new])
         out = pack_entry(c.build(), compressed)
         dest = path or os.path.join(roots[-1], "img", img_name, "%s_%d.bin" % (stem, n))
         if path is not None:
@@ -270,5 +276,6 @@ def read_emblem(game_or_gdb, team_id):
     roots = afs2fs_roots(ks)
     path = afs2fs_file(roots, "dt04.img", 77)
     src = open(path, "rb").read() if path else read_img_entry(os.path.join(os.path.dirname(ks), "img", "dt04.img"), 77)
-    it = Container(unpack_entry(src)[0]).find("emblem_8080_%04d_r" % team_id)
+    c = Container(unpack_entry(src)[0])
+    it = next((c.find(n) for n in emblem_names(team_id) if c.find(n)), None)
     return we00_image(item_texture(it[1])) if it and it[1] else None

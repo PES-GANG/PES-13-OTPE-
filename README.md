@@ -9,7 +9,7 @@ author, made compatible with PES 2013:
 - **[PES 6: OTPE](https://github.com/javierchileno33/PES-6-EDITOR-OFF-THE-FIELD-EDITOR)**: kit studio and
   other off-the-pitch assets.
 
-## Features (0.0.18)
+## Features (0.0.19)
 ### Stealer tab — Football Life → EDIT.bin (squad, emblem, kits)
 1. **Open...** your `EDIT.bin` (`Documents\KONAMI\Pro Evolution Soccer 2013\save`, or the patch's folder, e.g. `PesJP`).
 2. **Steal from**: *SP Football Life 2027* (its folder is found by itself), another game folder, or FL Mod Studio's
@@ -33,6 +33,9 @@ What it does:
   installed with kitserver 13 (it needs a kit already in the GDB to copy `font.png`, `numbers.png` and `config.txt`).
 - PES 2013's nationality list is not documented, so it is **learned from the EDIT.bin** (national team squads and
   players with the same name in both games).
+
+**PES 2013 league** (in that window): choose the league to replace and the clubs are placed on its teams; you can
+rename it and give it a logo (from Football Life or a PNG, through kitserver).
 
 **Steal whole league** (button under the Football Life list): pick an FL league and which PES 2013 team each club
 replaces; only sure name matches are filled in. Players claimed by one club of the league are not taken or reused by

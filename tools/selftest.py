@@ -464,6 +464,60 @@ def league_test():
     check(1040 in a and not a & b and len(a) == len(b) == 14, "two clubs stolen without sharing players")
 
 
+def pesleague_test():
+    import tempfile
+    from PIL import Image
+    from pes13otpe import afs, flkits, pesleague
+
+    eb = build_edit()
+    check(pesleague.leagues(eb) == [], "no league table, no leagues")
+    struct.pack_into("<H", eb.data, pesleague.STRUCT, 1)
+    struct.pack_into("<2H", eb.data, pesleague.STRUCT + 193 * 2, 101, 102)
+    lg = pesleague.leagues(eb)[0]
+    check((lg.name, lg.ids, lg.logo) == ("WE League", [101, 102], 71), "WE League read from the EDIT.bin")
+    pesleague.rename(eb, lg, "Primera División")
+    check(pesleague.leagues(eb)[0].name == "Primera División", "league renamed")
+    clubs = [fl.FLTeam(i, "Club %d" % i) for i in (1, 2, 3)]
+    check(pesleague.assign(clubs, lg, {101: "A", 102: "B"}, {2: 101}) == {2: 101, 1: 102},
+          "name match kept, the rest fill the free places")
+
+    with tempfile.TemporaryDirectory() as d:
+        ks, red = os.path.join(d, "kitserver"), Image.new("RGBA", (128, 128), (200, 0, 0, 255))
+        os.makedirs(os.path.join(ks, "GDB"))
+        open(os.path.join(ks, "kload.dll"), "w").close()
+        with open(os.path.join(ks, "config.txt"), "w") as f:
+            f.write('[afs2fs]\nimg.dir = "root"\n')
+        img = os.path.join(ks, "root", "img", "dt04.img")
+        os.makedirs(img)
+        c = afs.Container(struct.pack("<II", 0, 8))
+        c.items = [["emblem_8080_2240_f", afs.pack_item(afs.we00_8bit(Image.new("RGBA", (128, 128))))]]
+        with open(os.path.join(img, "emblems_77.bin"), "wb") as f:
+            f.write(afs.pack_entry(c.build(), True))
+        afs.write_emblem(d, 2240, red)
+        with open(os.path.join(img, "emblems_77.bin"), "rb") as f:
+            c = afs.Container(afs.unpack_entry(f.read())[0])
+        check([n for n, _ in c.items] == ["emblem_8080_2240_f"], "unlicensed team: its _f emblem is replaced")
+        check(afs.read_emblem(d, 2240).getpixel((5, 5))[0] > 150, "and it is the new picture")
+
+        tex = afs.we00_8bit(Image.new("RGBA", (256, 256)), 256)
+        body = struct.pack("<IIIIi", 1, 8, 32, len(tex), -16).ljust(32, b"\0") + tex
+        logo = os.path.join(img, "leaguelogo_71.bin")
+        with open(logo, "wb") as f:
+            f.write(afs.pack_entry(body, True))
+        pesleague.write_logo(d, 71, red)
+        with open(logo, "rb") as f:
+            out = afs.unpack_entry(f.read())[0]
+        check(len(out) == len(body) and out[:32] == body[:32], "league logo: only the texture changes")
+        check(afs.we00_image(out[32:]).getpixel((128, 128))[0] > 150, "league logo is the new picture")
+
+        class Files:
+            _index = {"common/render/symbol/emblemLc/emb_0009%s.png" % s: 0 for s in ("_w_l", "_r_ll", "_b_ll")}
+            roots = []
+
+        check(flkits.competition_logos(Files()) == [(9, "common/render/symbol/emblemLc/emb_0009_r_ll.png")],
+              "one logo per competition")
+
+
 if __name__ == "__main__":
     crypt_tests()
     eb = build_edit()
@@ -481,4 +535,5 @@ if __name__ == "__main__":
     check(k.mode == "P" and k.size == (1024, 512), "UV test kit is 1024x512 8-bit")
     kitmaker_test()
     league_test()
+    pesleague_test()
     print("ALL OK")

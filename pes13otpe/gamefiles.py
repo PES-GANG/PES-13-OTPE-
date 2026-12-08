@@ -174,10 +174,11 @@ def patch_emblem(entry, name, img):
 
 def write_emblem(game, team_id, img):
     packs = ([("dt0f.img", 2739)] if afs.find_dlc(game) else []) + [("dt04.img", 77)]
-    for name, n in packs:
-        out = patch_emblem(afs.read_img_entry(img_path(game, name), n), "emblem_8080_%04d_r" % team_id, img)
-        if out is not None:
-            return replace_entry(game, name, n, out)
+    for item in afs.emblem_names(team_id):
+        for name, n in packs:
+            out = patch_emblem(afs.read_img_entry(img_path(game, name), n), item, img)
+            if out is not None:
+                return replace_entry(game, name, n, out)
     raise ValueError("the game has no emblem for team %d; adding one needs kitserver" % team_id)
 
 

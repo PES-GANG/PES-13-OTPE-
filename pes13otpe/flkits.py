@@ -456,6 +456,27 @@ def export(files, team_name, kits, out_dir, parts=True):
 # ---------------------------------------------------------------- emblem
 
 EMBLEM = "common/render/symbol/flag/e_%06d%s.png"
+COMPETITION_DIR = "common/render/symbol/emblemlc/"
+
+
+def competition_logos(files):
+    """[(number, inner path)] of the competition logos of the game, the biggest variant of each."""
+    found = set(k for k in getattr(files, "_index", {}) if k.lower().startswith(COMPETITION_DIR))
+    for r in getattr(files, "roots", []):
+        d = os.path.join(r, "common", "render", "symbol", "emblemLc")
+        if os.path.isdir(d):
+            found.update("common/render/symbol/emblemLc/" + n for n in os.listdir(d))
+    best = {}
+    for path in sorted(found):
+        m = re.match(r"emb_(\d+)(.*)\.(png|dds)$", path.rsplit("/", 1)[-1], re.I)
+        if not m:
+            continue
+        tail = m.group(2).lower()
+        rank = (tail.endswith("_ll"), tail.startswith("_r"), tail.startswith("_w"))
+        n = int(m.group(1))
+        if n not in best or rank > best[n][0]:
+            best[n] = (rank, path)
+    return [(n, best[n][1]) for n in sorted(best)]
 
 
 def emblem(files, team_id):
