@@ -1,13 +1,153 @@
 """Daily Updater tab: keep PES 2013 squads, transfers, shirt numbers, formations, starting XIs and captains
 updated daily from FotMob or AI-assisted JSON import (ported from PES-GANG/pes6-daily-updater)."""
 
-from PySide6.QtCore import QThread, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtCore import QPointF, QRectF, QThread, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
-from . import daily_sources as ds, daily_updater as du, pesleague, steal
+from . import daily_sources as ds, daily_updater as du, editbin as E, pesleague, steal
+
+
+def _role_colour(role):
+    if role == "GK":
+        return QColor(210, 160, 20)
+    if role in ("CB", "CWP", "LB", "RB"):
+        return QColor(28, 118, 210)
+    if role in ("DMF", "CMF", "LMF", "RMF", "AMF"):
+        return QColor(42, 138, 52)
+    return QColor(200, 42, 42)
+
+
+class PitchWidget(QWidget):
+    """PES 2013-style tactical pitch preview showing the 11 starters at their exact (depth, across) coordinates."""
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(320, 380)
+        self.plan = None
+
+    def set_plan(self, plan):
+        self.plan = plan
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w, h = self.width(), self.height()
+        m = 10
+        pw, ph = max(w - 2 * m, 40), max(h - 2 * m, 40)
+
+        # Striped green PES pitch
+        stripes = 10
+        sh = ph / stripes
+        for i in range(stripes):
+            col = QColor(64, 126, 48) if i % 2 == 0 else QColor(74, 138, 55)
+            p.fillRect(QRectF(m, m + i * sh, pw, sh + 1), col)
+
+        # Crisp white pitch markings
+        pen = QPen(QColor(235, 245, 235, 190), 1.6)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRectF(m, m, pw, ph))
+        # Halfway line & center circle
+        mid_y = m + ph * 0.5
+        p.drawLine(QPointF(m, mid_y), QPointF(m + pw, mid_y))
+        cr = min(pw, ph) * 0.13
+        p.drawEllipse(QPointF(m + pw * 0.5, mid_y), cr, cr)
+        # Top & bottom penalty boxes
+        bw, bh = pw * 0.56, ph * 0.15
+        p.drawRect(QRectF(m + (pw - bw) * 0.5, m, bw, bh))
+        p.drawRect(QRectF(m + (pw - bw) * 0.5, m + ph - bh, bw, bh))
+        gw, gh = pw * 0.26, ph * 0.055
+        p.drawRect(QRectF(m + (pw - gw) * 0.5, m, gw, gh))
+        p.drawRect(QRectF(m + (pw - gw) * 0.5, m + ph - gh, gw, gh))
+
+        if self.plan is None:
+            p.setPen(QColor(235, 245, 235, 210))
+            p.drawText(QRectF(m, m, pw, ph), Qt.AlignCenter, "Run Preview (Dry Run) to see the tactical formation")
+            p.end()
+            return
+
+        pl = self.plan
+        spec = du.FORMATION_SPECS.get(pl.live.formation) if pl.update_formation else None
+        # Resolve exact (depth, across) coordinates that will be written to EDIT.bin
+        coords = [(3, 50)]
+        if spec is not None:
+            coords += [(d, x) for _, d, x in spec[1:]]
+        elif pl.team.t_idx is not None and hasattr(pl.src, "tadr"):
+            blk = pl.src.tadr(pl.team) + E.FORM_OFF
+            coords += [(pl.src.data[blk + 4 + 2 * i], pl.src.data[blk + 5 + 2 * i]) for i in range(10)]
+        else:
+            coords += [(d, x) for _, d, x in du.FORMATION_SPECS["4-2-3-1"][1:]]
+
+        # Header: club name & source
+        hdr_f = QFont()
+        hdr_f.setBold(True)
+        hdr_f.setPointSize(9)
+        p.setFont(hdr_f)
+        p.setPen(QColor(255, 255, 255, 235))
+        p.drawText(QRectF(m + 8, m + 4, pw - 16, 20), Qt.AlignLeft | Qt.AlignVCenter,
+                   "%s  (%s)" % (pl.team.name(), pl.live.source))
+
+        # Formation label bottom-right (just like PES 2013!)
+        if pl.live.formation:
+            ff = QFont()
+            ff.setBold(True)
+            ff.setPointSize(11)
+            p.setFont(ff)
+            p.setPen(QColor(0, 0, 0, 180))
+            p.drawText(QRectF(m + 9, m + ph - 27, pw - 18, 22), Qt.AlignRight | Qt.AlignVCenter, pl.live.formation)
+            p.setPen(QColor(255, 255, 255, 240))
+            p.drawText(QRectF(m + 8, m + ph - 28, pw - 18, 22), Qt.AlignRight | Qt.AlignVCenter, pl.live.formation)
+
+        # Draw 11 starters at exact (depth, across)
+        name_f = QFont()
+        name_f.setBold(True)
+        name_f.setPointSize(8)
+        badge_f = QFont()
+        badge_f.setBold(True)
+        badge_f.setPointSize(7)
+
+        for i, s in enumerate(pl.slots[:11]):
+            depth, across = coords[i] if i < len(coords) else (25, 50)
+            # Map across 0..100 -> left..right, depth 0..48 -> bottom..top
+            px = m + pw * (0.08 + 0.84 * (across / 100.0))
+            py = m + ph * (0.93 - 0.82 * (min(max(depth, 0), 48) / 48.0))
+
+            col = _role_colour(s.role)
+            # Role badge pill
+            bw_p, bh_p = 36, 15
+            rect = QRectF(px - bw_p * 0.5, py - bh_p * 0.5, bw_p, bh_p)
+            p.setPen(QPen(QColor(15, 15, 15, 220), 1.2))
+            p.setBrush(col)
+            p.drawRoundedRect(rect, 3, 3)
+
+            # Role text inside pill
+            p.setFont(badge_f)
+            p.setPen(Qt.white)
+            p.drawText(rect, Qt.AlignCenter, s.role)
+
+            # Shirt number above badge
+            p.setFont(name_f)
+            num_s = "#%d" % s.shirt if s.shirt else ""
+            if i == pl.captain_slot:
+                num_s = "C " + num_s
+            p.setPen(QColor(0, 0, 0, 200))
+            p.drawText(QRectF(px - 36, py - 21, 72, 14), Qt.AlignCenter, num_s)
+            p.setPen(QColor(255, 235, 90) if i == pl.captain_slot else Qt.white)
+            p.drawText(QRectF(px - 37, py - 22, 72, 14), Qt.AlignCenter, num_s)
+
+            # Player surname/name below badge
+            raw_nm = s.member.name if s.member else s.match_name
+            short = raw_nm if len(raw_nm) <= 16 else (raw_nm.split()[-1] if raw_nm.split() else raw_nm[:15])
+            p.setPen(QColor(0, 0, 0, 210))
+            p.drawText(QRectF(px - 54, py + 9, 108, 15), Qt.AlignCenter, short)
+            p.setPen(Qt.white)
+            p.drawText(QRectF(px - 55, py + 8, 108, 15), Qt.AlignCenter, short)
+
+        p.end()
 
 
 class FetchWorker(QThread):
@@ -183,20 +323,44 @@ class DailyTab(QWidget):
         self.pbar = QProgressBar()
         self.pbar.setVisible(False)
 
+        # ---- Preview views: Tab 1 = Tactical Pitch + Bench (like PES 2013), Tab 2 = Full Changes Table ----
+        self.preview_club = QComboBox()
+        self.pitch = PitchWidget()
+        self.bench_list = QListWidget()
+        self.bench_list.setMaximumWidth(230)
+        pitch_page = QWidget()
+        pv = QVBoxLayout(pitch_page)
+        pv.setContentsMargins(4, 4, 4, 4)
+        top_p = QHBoxLayout()
+        top_p.addWidget(QLabel("Preview club:"))
+        top_p.addWidget(self.preview_club, 1)
+        pv.addLayout(top_p)
+        body_p = QHBoxLayout()
+        bench_col = QVBoxLayout()
+        bench_col.addWidget(QLabel("Bench / Squad (12–32)"))
+        bench_col.addWidget(self.bench_list, 1)
+        body_p.addLayout(bench_col)
+        body_p.addWidget(self.pitch, 1)
+        pv.addLayout(body_p, 1)
+
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["Club", "Slot", "Role", "Player", "No.", "Age", "Action"])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
 
+        self.preview_tabs = QTabWidget()
+        self.preview_tabs.addTab(pitch_page, "Tactical Pitch")
+        self.preview_tabs.addTab(self.table, "Changes Table")
+
         self.log = QPlainTextEdit(readOnly=True)
-        self.log.setMaximumHeight(150)
+        self.log.setMaximumHeight(120)
 
         right = QVBoxLayout()
         right.addLayout(opts1)
         right.addLayout(opts2)
         right.addLayout(act_row)
         right.addWidget(self.pbar)
-        right.addWidget(self.table, 1)
+        right.addWidget(self.preview_tabs, 1)
         right.addWidget(self.log)
 
         root = QHBoxLayout(self)
@@ -205,6 +369,7 @@ class DailyTab(QWidget):
 
         self.league_combo.currentIndexChanged.connect(lambda _: self.apply_filter())
         self.filter.textChanged.connect(self.apply_filter)
+        self.preview_club.currentIndexChanged.connect(self._show_pitch_index)
         b_all.clicked.connect(lambda: self.check_visible(True))
         b_none.clicked.connect(lambda: self.check_visible(False))
         b_link.clicked.connect(self.link_fotmob)
@@ -446,6 +611,23 @@ class DailyTab(QWidget):
         self.pbar.setValue(done)
         self.main.status.setText(msg)
 
+    def _show_pitch_index(self, idx):
+        self.bench_list.clear()
+        if idx < 0 or idx >= len(self.plans):
+            self.pitch.set_plan(None)
+            return
+        pl = self.plans[idx]
+        self.pitch.set_plan(pl)
+        for s in pl.slots[11:]:
+            nm = s.member.name if s.member else s.match_name
+            pos = s.member.position if s.member else "Sub"
+            tag = " [NEW]" if s.action == "New player" else (" [IN]" if s.action == "Transfer in" else "")
+            self.bench_list.addItem("#%2d  %-3s  %s%s" % (s.shirt, pos, nm, tag))
+        if pl.released:
+            self.bench_list.addItem("── Released (%d) ──" % len(pl.released))
+            for _, rname in pl.released:
+                self.bench_list.addItem("  - " + rname)
+
     def _on_finished(self, plans, logs):
         self.plans = plans
         self.b_preview.setEnabled(True)
@@ -454,6 +636,13 @@ class DailyTab(QWidget):
         self.pbar.setVisible(False)
         self.log.setPlainText("\n".join(logs))
         self.fill_clubs()
+
+        self.preview_club.blockSignals(True)
+        self.preview_club.clear()
+        for pl in plans:
+            self.preview_club.addItem("%s (%s)" % (pl.team.name(), pl.live.formation or "current"))
+        self.preview_club.blockSignals(False)
+        self._show_pitch_index(0 if plans else -1)
 
         rows = []
         for pl in plans:

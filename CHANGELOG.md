@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.37
+
+- **Daily Updater: PES 2013-style Tactical Pitch preview in Dry Run** — shows the green striped pitch with all 11 starters plotted at their exact `(depth, across)` coordinates, colour-coded position badges (GK/DEF/MID/FWD), shirt numbers, captain armband `C`, formation label, bench/released list beside the pitch, and a club selector when previewing multiple clubs.
+
 ## 0.0.36
 
 - **Fixed Daily Updater formations on the pitch**:
