@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.21
+
+- Removed the one-off *Fix stolen kits' numbers* button of 0.0.20: new stolen kits no longer need it.
+
 ## 0.0.20
 - **Fixed: stolen kits had the Premier League badge in the numbers.** They were copied from kitserver's example kit
   (Arsenal). Each stolen kit now gets its own plain `numbers.png` and `font.png`, light or dark to suit the shirt.

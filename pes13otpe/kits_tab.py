@@ -249,8 +249,6 @@ class KitsTab(QWidget):
         b_install = QPushButton("INSTALL IN KITSERVER")
         b_install.setStyleSheet("font-weight:bold; padding:8px;")
         right.addWidget(b_install)
-        b_fix = QPushButton("Fix stolen kits' numbers (Premier League badge)")
-        right.addWidget(b_fix)
         right.addStretch(1)
         preview = QWidget()
         preview.setLayout(right)
@@ -275,7 +273,6 @@ class KitsTab(QWidget):
         b_blender.clicked.connect(self.open_blender)
         b_where.clicked.connect(self.choose_blender)
         b_install.clicked.connect(self.install)
-        b_fix.clicked.connect(self.fix_numbers)
         self.make_glyphs.toggled.connect(self.show_preview)
         self.name_font.currentIndexChanged.connect(self.glyphs_changed)
         self.num_font.currentIndexChanged.connect(self.glyphs_changed)
@@ -287,19 +284,6 @@ class KitsTab(QWidget):
         self.own_numbers = self.own_font = None
         self.filling = False
         self.new_kit()
-
-    def fix_numbers(self):
-        uni = self.uni()
-        if uni is None:
-            QMessageBox.warning(self, "Numbers", "Choose a PES 2013 folder with kitserver at the top first.")
-            return
-        try:
-            done = assets.fix_numbers(uni)
-        except OSError as e:
-            QMessageBox.warning(self, "Numbers", str(e))
-            return
-        QMessageBox.information(self, "Numbers", "%d stolen kits got plain numbers and letters." % len(done)
-                                if done else "No stolen kit has copied numbers.")
 
     # ------------------------------------------------------------ widgets
     def colour_button(self, key, changed):
