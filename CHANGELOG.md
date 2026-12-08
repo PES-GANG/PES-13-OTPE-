@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.39
+
+- **Fixed Daily Updater stats estimation causing ~45 in-game OVR** (e.g., Joe Abrigo):
+  - Fixed shifted ability indices in `_build_abilities()` (`17=Free kick`, `18=Swerve`, `19=Header`, `20=Jump`, `21=Teamwork`, `22=Technique`) so key positional stats like `Attack`, `Short pass`, and `Technique` are actually boosted for AMF/wingers/forwards.
+  - Anchored `_estimate_ovr()` to the club's real PES 2013 key-ability level (top-8 abilities, floored at 74) and relative squad market value / FotMob `seasonRating` (now also harvested from `lastLineupStats.starters`), instead of raw 23-stat average (`eb.overall()`) or an absolute European €10M transfer-value curve that punished older/South American players.
+  - Preserved existing playable position flags when `update_stats` is enabled on existing players.
+
 ## 0.0.38
 
 - **Daily Updater: choose between `Last Starting XI (FotMob)` and `Average of last 6 matches (FotMob)`**:

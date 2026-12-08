@@ -153,60 +153,103 @@ def _nation_map(eb):
     return out
 
 
-def _estimate_ovr(member, club_avg=70):
-    """Estimate realistic PES 2013 overall (58..86) from FotMob rating, transfer value, or club average."""
-    if member.rating and 4.0 <= member.rating <= 9.5:
-        return int(max(58, min(87, round(52 + (member.rating - 5.5) * 11.5))))
-    if member.transfer_value and member.transfer_value > 0:
+def _player_key_level(src, pid):
+    """Average of a PES 2013 player's top 8 non-awareness abilities (matches PES 2013 real OVR + ~4..6)."""
+    vals = sorted((src.ability(pid, k) for k in range(26) if k not in (5, 16, 23)), reverse=True)
+    return sum(vals[:8]) // 8 if vals else 74
+
+
+def _estimate_ovr(member, club_key_avg=76, median_value=0):
+    """Estimate realistic PES 2013 key-ability level (66..92) anchored to the club's real PES 2013 level.
+
+    Note: In PES 2013, in-game OVR ~70 requires key positional abilities around 75..78 (NOT 64, which yields ~45 OVR!).
+    """
+    base = max(68, min(89, int(club_key_avg)))
+    adj = 0.0
+    if member.rating and 4.5 <= member.rating <= 9.5:
+        # 6.8 FotMob rating ~= club starter baseline; each +/-0.5 rating ~= +/-3 ability pts
+        adj += (member.rating - 6.8) * 6.0
+    elif member.transfer_value and member.transfer_value > 0:
         import math
-        v = math.log10(max(member.transfer_value, 50_000))
-        # 100k -> ~63, 1M -> ~70, 10M -> ~77, 50M -> ~83
-        return int(max(60, min(86, round(63 + (v - 5.0) * 7.0))))
-    return int(max(60, min(82, club_avg)))
+        if median_value and median_value > 0:
+            # Relative to teammates (avoids penalizing South American/older veterans on a European €10M scale)
+            ratio = math.log10(max(member.transfer_value, 25_000) / max(median_value, 25_000))
+            adj += max(-4.0, min(5.0, ratio * 5.0))
+        else:
+            v = math.log10(max(member.transfer_value, 50_000))
+            return int(max(69, min(90, round(71 + (v - 5.0) * 6.0))))
+    elif member.starts:
+        # Regular starter bonus when neither rating nor transfer value is available
+        adj += min(3.0, (member.starts - 2) * 0.8)
+    return int(max(66, min(92, round(base + adj))))
 
 
-def _build_abilities(pos, ovr):
-    """Generate 26 PES 2013 abilities (doc 02) scaled around `ovr` for position `pos`."""
-    base = max(55, min(88, int(ovr)))
-    a = [base] * 26
-    # Special awareness fields (indices 5=DEF awareness, 16=Tactical, 23=ATK awareness: values 1..3)
+def _build_abilities(pos, key_level):
+    """Generate 26 PES 2013 abilities (editbin.ABIL / doc 02) calibrated for real PES 2013 in-game OVR.
+
+    Indices:
+      0=Attack, 1=Defence, 2=Body balance, 3=Stamina, 4=Top speed, 5=DEF awareness(1..3),
+      6=Responsiveness, 7=Explosive power, 8=Dribble acc, 9=Dribble spd,
+      10=Short pass acc, 11=Short pass spd, 12=Long pass acc, 13=Long pass spd,
+      14=Shot acc, 15=Shot power, 16=Tactical awareness(0), 17=Free kick acc, 18=Swerve,
+      19=Header acc, 20=Jump, 21=Teamwork, 22=Technique, 23=ATK awareness(1..3),
+      24=Mentality, 25=Goalkeeping.
+    """
+    k = max(66, min(92, int(key_level)))
+    mid = max(58, k - 4)
+    a = [mid] * 26
+    # Special awareness fields (indices 5=DEF awareness, 16=Tactical, 23=ATK awareness)
     a[5] = 2
     a[16] = 0
     a[23] = 2
 
     def bump(idxs, delta):
         for i in idxs:
-            a[i] = max(40, min(95, a[i] + delta))
+            a[i] = max(40, min(96, a[i] + delta))
 
     if pos == "GK":
-        bump([25, 19, 6, 2], +7)          # GK skills, Jump, Responsiveness, Balance
-        bump([0, 8, 9, 14, 15, 18], -16)  # Attack, Dribble, Shot
+        bump([25], k - mid + 5)                    # Goalkeeping (top stat)
+        bump([6, 20, 2, 24], +5)                   # Responsiveness, Jump, Body balance, Mentality
+        bump([0, 8, 9, 14, 15, 17, 18, 19], -14)   # Outfield attacking stats
         a[5], a[23] = 3, 1
     elif pos == "CB":
-        bump([1, 2, 19, 18, 24], +6)      # Defence, Balance, Jump, Header, Mentality
-        bump([0, 8, 14, 17], -10)
-        bump([25], -22)
+        bump([1, 2, 19, 20, 6, 24], +5)            # Defence, Balance, Header, Jump, Responsiveness, Mentality
+        bump([3, 4, 21], +3)                       # Stamina, Speed, Teamwork
+        bump([0, 8, 14, 17, 18], -8)
+        a[25] = 44
         a[5], a[23] = 3, 1
     elif pos in ("LB", "RB"):
-        bump([3, 4, 7, 1, 12], +5)        # Stamina, Speed, Agility, Defence, Long pass
-        bump([25], -22)
+        bump([3, 4, 7, 1, 6, 12, 13], +5)          # Stamina, Speed, Explosive, Defence, Resp, Long pass
+        bump([8, 9, 10, 21, 22], +3)
+        a[25] = 44
         a[5], a[23] = 2, 2
     elif pos == "CDM":
-        bump([1, 3, 10, 12, 20, 24], +5)  # Defence, Stamina, Passing, Teamwork, Mentality
-        bump([25], -22)
+        bump([1, 2, 3, 6, 10, 11, 12, 21, 24], +5) # Defence, Balance, Stamina, Resp, Passing, Teamwork, Mentality
+        bump([22, 13], +3)
+        a[25] = 44
         a[5], a[23] = 3, 1
     elif pos == "CM":
-        bump([3, 10, 11, 12, 20, 21], +4) # Stamina, Short/Long pass, Teamwork, Technique
-        bump([25], -22)
-    elif pos in ("CAM", "LM", "RM", "LW", "RW"):
-        bump([4, 7, 8, 9, 21, 17], +6)    # Speed, Agility, Dribble, Technique, Swerve
+        bump([3, 6, 10, 11, 12, 13, 21, 22], +5)   # Stamina, Resp, Short/Long pass, Teamwork, Technique
+        bump([0, 1, 7, 8, 24], +2)
+        a[25] = 44
+        a[5], a[23] = 2, 2
+    elif pos == "CAM":
+        bump([0, 6, 7, 8, 10, 11, 12, 14, 21, 22], +5)  # Attack, Resp, Exp, Drib, Passing, Shot acc, Team, Tech
+        bump([9, 15, 17, 18], +3)
+        bump([1], -12)                             # Defence
+        a[25] = 42
+        a[5], a[23] = 1, 3
+    elif pos in ("LM", "RM", "LW", "RW"):
+        bump([0, 4, 6, 7, 8, 9, 12, 18, 22], +5)   # Attack, Speed, Resp, Exp, Dribble, Long pass, Swerve, Tech
+        bump([3, 10, 13, 14, 21], +3)
         bump([1], -10)
-        bump([25], -22)
+        a[25] = 42
         a[5], a[23] = 1, 3
     else:  # ST, SS
-        bump([0, 14, 15, 6, 18, 7], +6)   # Attack, Shot acc/pow, Responsiveness, Header, Agility
-        bump([1], -14)
-        bump([25], -22)
+        bump([0, 6, 7, 14, 15, 19, 22], +5)        # Attack, Resp, Exp, Shot acc/pow, Header, Technique
+        bump([2, 4, 8, 9, 20, 21], +3)
+        bump([1], -16)
+        a[25] = 42
         a[5], a[23] = 1, 3
     return a
 
@@ -424,8 +467,11 @@ def apply_club(plan, eb_for_nations=None):
     """Apply a ClubUpdatePlan to `plan.src` (EDIT.bin or Libertadores) in memory. Returns summary string."""
     src, team = plan.src, plan.team
     nations = _nation_map(eb_for_nations or src)
-    cur_ovrs = [src.overall(p) for p, _ in src.squad(team) if p]
-    club_avg = sum(cur_ovrs) // len(cur_ovrs) if cur_ovrs else 70
+    cur_keys = [_player_key_level(src, p) for p, _ in src.squad(team) if p]
+    # Guard against previously deflated squads: floor club key-level at 74 (typical ~67-70 OVR club)
+    club_avg = max(74, sum(cur_keys) // len(cur_keys)) if cur_keys else 76
+    tvals = sorted(s.member.transfer_value for s in plan.slots if s.member and s.member.transfer_value > 0)
+    median_val = tvals[len(tvals) // 2] if tvals else 0
 
     squad_entries = []
     n_kept = n_xfer = n_new = 0
@@ -466,11 +512,13 @@ def apply_club(plan, eb_for_nations=None):
             if s.action == "New player" or plan.update_stats:
                 reg = POS_TO_REG.get(m.position, 6)
                 src.set(pid, "reg_pos", reg)
-                # Set playable positions
+                # Set playable positions (for existing players, keep previously playable positions too)
                 play = {reg} | {POS_TO_REG[ep] for ep in m.extra_positions if ep in POS_TO_REG}
+                if s.action != "New player":
+                    play |= {k for k in range(len(E.POS)) if src.flag(pid, E.POS_BYTE[k], 7)}
                 for k in range(len(E.POS)):
                     src.set_flag(pid, E.POS_BYTE[k], 7, k in play)
-                ovr = _estimate_ovr(m, club_avg)
+                ovr = _estimate_ovr(m, club_avg, median_val)
                 for k, val in enumerate(_build_abilities(m.position, ovr)):
                     src.set_ability(pid, k, val)
 

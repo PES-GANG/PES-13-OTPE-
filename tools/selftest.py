@@ -628,6 +628,12 @@ def daily_updater_test():
     check(fmt == "4-2-3-1" and cap == "CB1" and "RB1" in xi_names and "ST1" in xi_names and "YouthST" not in xi_names and st_map["gk1"] == 6,
           "Daily Updater avg6 lineup picks most-used formation, captain, and regular starters over single-match rotation")
 
+    # Calibrated PES 2013 abilities (no more 64 -> 45 OVR collapse for South American / veteran players)
+    vet = ds.LivePlayer(name="Joe Abrigo", position="CAM", transfer_value=150_000, age=31)
+    ab_cam = du._build_abilities("CAM", du._estimate_ovr(vet, club_key_avg=76, median_value=180_000))
+    check(ab_cam[0] >= 74 and ab_cam[10] >= 74 and ab_cam[22] >= 74 and ab_cam[5] == 1 and ab_cam[16] == 0 and ab_cam[23] == 3,
+          "Daily Updater CAM abilities keep real PES 2013 key stats (Attack, Short pass, Technique >= 74)")
+
 
 if __name__ == "__main__":
     crypt_tests()

@@ -569,6 +569,7 @@ def parse_fotmob_team(data, fotmob_id=0):
     ov = data.get("overview") or {}
     ll = ov.get("lastLineupStats") if isinstance(ov, dict) else None
     formation, xi, captain = "", [], ""
+    mem_by_norm = {steal.norm(m.name): m for m in members}
     if isinstance(ll, dict):
         f_raw = str(ll.get("formation") or "").strip()
         fm = re.search(r"\b\d+(?:-\d+){2,3}\b", f_raw)
@@ -586,6 +587,17 @@ def parse_fotmob_team(data, fotmob_id=0):
             xi.append((sn, sp))
             if st.get("isCaptain") or st.get("captain"):
                 captain = sn
+            # Harvest seasonRating when squad.squad had rating=null
+            perf = st.get("performance") if isinstance(st.get("performance"), dict) else {}
+            sr = perf.get("seasonRating") or perf.get("rating")
+            mem = mem_by_norm.get(steal.norm(sn))
+            if mem is not None and not mem.rating and sr:
+                try:
+                    val = float(sr)
+                    if 3.0 <= val <= 10.0:
+                        mem.rating = val
+                except (TypeError, ValueError):
+                    pass
 
     return LiveSquad(
         club_name=club_name,
