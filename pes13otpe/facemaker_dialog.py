@@ -1,5 +1,6 @@
 """Face Maker panel (tab inside Faces): pick a player from the active PES 2013 teams (EDIT.bin / Libertadores),
-project a portrait photo onto their 3D KTMDL head, tune 3D shape & skin colour live, and save or install in GDB."""
+zoom/pan portrait photos to place the 7 landmarks accurately, tune skin colour & 3D head sculpt live at 10+ FPS,
+and save or install directly in Kitserver GDB."""
 
 import os
 import re
@@ -7,10 +8,10 @@ import struct
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMessageBox, QPushButton, QSlider, QVBoxLayout, QWidget)
+                               QListWidgetItem, QMessageBox, QPushButton, QSlider, QTabWidget, QVBoxLayout, QWidget)
 
 from . import afs, faces13, facemaker13, gamefiles, gdb13, steal
 
@@ -25,50 +26,81 @@ DOT_COLOURS = (
 
 
 class LandmarkCanvas(QLabel):
-    """Displays the portrait photo with 7 draggable facial landmarks."""
+    """Displays the portrait photo with smooth zoom (mouse wheel), pan (drag empty space), and 7 draggable dots."""
     changed = Signal()
 
     def __init__(self):
         super().__init__("Load a frontal portrait photo\n(JPG / PNG / WebP)")
-        self.setFixedSize(320, 380)
+        self.setFixedSize(330, 390)
         self.setAlignment(Qt.AlignCenter)
         self.setStyleSheet("background: #282c34; color: #bbb; border: 1px solid #444;")
         self.pil = None
-        self.pixmap_scaled = None
-        self.offset = (0, 0)
-        self.scale = 1.0
+        self.full_pixmap = None
+        self.base_scale = 1.0
+        self.zoom = 1.0
+        self.pan_x = 0.0            # widget-space offset of photo (0, 0)
+        self.pan_y = 0.0
         self.points = None          # (7, 2) in photo pixel coordinates
         self.drag_idx = None
+        self.panning = None
 
     def set_photo(self, pil_img, points):
         self.pil = pil_img.convert("RGB")
         self.points = np.array(points, np.float32)
         im = self.pil
-        s = min(self.width() / im.width, self.height() / im.height)
-        nw, nh = max(1, int(im.width * s)), max(1, int(im.height * s))
-        self.scale = s
-        self.offset = ((self.width() - nw) // 2, (self.height() - nh) // 2)
-        resized = im.resize((nw, nh), Image.Resampling.LANCZOS)
-        q = QImage(resized.tobytes(), nw, nh, nw * 3, QImage.Format_RGB888)
-        self.pixmap_scaled = QPixmap.fromImage(q.copy())
+        q = QImage(im.tobytes(), im.width, im.height, im.width * 3, QImage.Format_RGB888)
+        self.full_pixmap = QPixmap.fromImage(q.copy())
+        self.base_scale = min(self.width() / im.width, self.height() / im.height)
+        self.zoom_to_face()
+
+    @property
+    def scale(self):
+        return self.base_scale * self.zoom
+
+    def reset_zoom(self):
+        if self.pil is None:
+            return
+        self.zoom = 1.0
+        nw = self.pil.width * self.scale
+        nh = self.pil.height * self.scale
+        self.pan_x = (self.width() - nw) * 0.5
+        self.pan_y = (self.height() - nh) * 0.5
+        self.update()
+
+    def zoom_to_face(self):
+        """Zoom and centre onto the 7 landmarks so wide/waist-up portraits are easy to align."""
+        if self.pil is None or self.points is None:
+            return
+        pmin = self.points.min(axis=0)
+        pmax = self.points.max(axis=0)
+        fw = max(float(pmax[0] - pmin[0]), 20.0)
+        fh = max(float(pmax[1] - pmin[1]), 24.0)
+        # Fit face box to ~55% of canvas so forehead/hair/chin have comfortable margin
+        target_scale = min((self.width() * 0.52) / fw, (self.height() * 0.55) / fh)
+        self.zoom = float(np.clip(target_scale / max(self.base_scale, 1e-6), 1.0, 8.0))
+        cx, cy = 0.5 * (pmin[0] + pmax[0]), 0.5 * (pmin[1] + pmax[1])
+        self.pan_x = self.width() * 0.5 - cx * self.scale
+        self.pan_y = self.height() * 0.5 - cy * self.scale
         self.update()
 
     def _to_widget(self, pt):
-        return self.offset[0] + pt[0] * self.scale, self.offset[1] + pt[1] * self.scale
+        return self.pan_x + pt[0] * self.scale, self.pan_y + pt[1] * self.scale
 
     def _to_photo(self, wx, wy):
         if self.pil is None:
             return 0.0, 0.0
-        px = np.clip((wx - self.offset[0]) / max(self.scale, 1e-6), 0, self.pil.width - 1)
-        py = np.clip((wy - self.offset[1]) / max(self.scale, 1e-6), 0, self.pil.height - 1)
+        px = np.clip((wx - self.pan_x) / max(self.scale, 1e-6), 0, self.pil.width - 1)
+        py = np.clip((wy - self.pan_y) / max(self.scale, 1e-6), 0, self.pil.height - 1)
         return float(px), float(py)
 
     def paintEvent(self, e):
         super().paintEvent(e)
-        if self.pixmap_scaled is None or self.points is None:
+        if self.full_pixmap is None or self.points is None:
             return
         p = QPainter(self)
-        p.drawPixmap(self.offset[0], self.offset[1], self.pixmap_scaled)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        dest = QRectF(self.pan_x, self.pan_y, self.pil.width * self.scale, self.pil.height * self.scale)
+        p.drawPixmap(dest, self.full_pixmap, QRectF(0, 0, self.pil.width, self.pil.height))
         for i, pt in enumerate(self.points):
             wx, wy = self._to_widget(pt)
             c = DOT_COLOURS[i]
@@ -81,31 +113,61 @@ class LandmarkCanvas(QLabel):
             p.drawText(int(wx) + 7, int(wy) + 3, SHORT_LABELS[i])
         p.end()
 
+    def wheelEvent(self, e):
+        if self.pil is None:
+            return
+        mx, my = e.position().x(), e.position().y()
+        px, py = (mx - self.pan_x) / max(self.scale, 1e-6), (my - self.pan_y) / max(self.scale, 1e-6)
+        step = 1.22 if e.angleDelta().y() > 0 else 1.0 / 1.22
+        self.zoom = float(np.clip(self.zoom * step, 0.8, 10.0))
+        self.pan_x = mx - px * self.scale
+        self.pan_y = my - py * self.scale
+        self.update()
+
+    def mouseDoubleClickEvent(self, e):
+        if self.zoom > 1.2:
+            self.reset_zoom()
+        else:
+            self.zoom_to_face()
+
     def mousePressEvent(self, e):
         if self.points is None:
             return
         mx, my = e.position().x(), e.position().y()
-        best, dist = None, 18.0
-        for i, pt in enumerate(self.points):
-            wx, wy = self._to_widget(pt)
-            d = ((mx - wx) ** 2 + (my - wy) ** 2) ** 0.5
-            if d < dist:
-                best, dist = i, d
-        self.drag_idx = best
+        if e.button() == Qt.LeftButton:
+            best, dist = None, 16.0
+            for i, pt in enumerate(self.points):
+                wx, wy = self._to_widget(pt)
+                d = ((mx - wx) ** 2 + (my - wy) ** 2) ** 0.5
+                if d < dist:
+                    best, dist = i, d
+            if best is not None:
+                self.drag_idx = best
+                return
+        self.panning = (mx, my, self.pan_x, self.pan_y)
 
     def mouseMoveEvent(self, e):
+        mx, my = e.position().x(), e.position().y()
         if self.drag_idx is not None and self.points is not None:
-            self.points[self.drag_idx] = self._to_photo(e.position().x(), e.position().y())
+            self.points[self.drag_idx] = self._to_photo(mx, my)
+            self.update()
+        elif self.panning is not None:
+            sx, sy, px0, py0 = self.panning
+            self.pan_x = px0 + (mx - sx)
+            self.pan_y = py0 + (my - sy)
             self.update()
 
     def mouseReleaseEvent(self, e):
         if self.drag_idx is not None:
             self.drag_idx = None
             self.changed.emit()
+        self.panning = None
 
 
 class PreviewHead(QLabel):
-    """3D rotating preview of the baked PES 2013 head (drag to orbit, scroll to zoom, double-click to reset)."""
+    """Fast 3D head viewer (10+ FPS while dragging/sculpting, 2x AA on release).
+    Supports orbit mode (yaw/pitch + zoom) and direct 3D drag-sculpt mode."""
+    sculpt_drag = Signal(object, object, bool)       # (center_3d, delta_3d, finished)
 
     def __init__(self):
         super().__init__("Select a player or template face")
@@ -115,6 +177,41 @@ class PreviewHead(QLabel):
         self.parts = []
         self.yaw, self.pitch, self.zoom = 14.0, -4.0, 1.0
         self.last = None
+        self.sculpt_mode = False
+        self.sculpt_anchor = None                    # (center_3d, start_x, start_y)
+
+    def _rot_matrix(self):
+        ay, ap = np.radians(self.yaw), np.radians(self.pitch)
+        cy, sy, cp, sp = np.cos(ay), np.sin(ay), np.cos(ap), np.sin(ap)
+        ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]], np.float32)
+        rx = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]], np.float32)
+        return rx @ ry
+
+    def _pick_vertex(self, mx, my):
+        """Find the nearest front-facing 3D skin vertex under widget pixel (mx, my)."""
+        if not self.parts:
+            return None
+        meshes = self.parts[0][0]
+        skin = max((m for m in meshes if m[1][:, 0].max() >= 0), key=lambda m: len(m[0]), default=None)
+        if skin is None:
+            return None
+        pos = skin[0]
+        rot = self._rot_matrix()
+        p = pos @ rot.T
+        size = self.width()
+        cam_z = 0.72
+        scale = (size / 0.29) * float(self.zoom)
+        persp = cam_z / np.maximum(cam_z - p[:, 2], 0.15)
+        sx = size * 0.5 + p[:, 0] * scale * persp
+        sy = size * 0.5 - (p[:, 1] - 0.036) * scale * persp
+        d2 = (sx - mx) ** 2 + (sy - my) ** 2
+        front = p[:, 2] > -0.02
+        if not front.any():
+            return None
+        idx = np.nonzero(front)[0][int(np.argmin(d2[front]))]
+        if d2[idx] > 28.0 ** 2:
+            return None
+        return pos[idx].copy()
 
     def draw(self, fast=False):
         if not self.parts:
@@ -122,28 +219,51 @@ class PreviewHead(QLabel):
             self.setText("Select a player or template face")
             return
         if fast:
-            im = faces13.render(self.parts, self.yaw, 200, pitch=self.pitch, zoom=self.zoom, supersample=1)
+            im = faces13.render(self.parts, self.yaw, 190, pitch=self.pitch, zoom=self.zoom, supersample=1, fast=True)
             q = QImage(im.tobytes(), im.width, im.height, im.width * 3, QImage.Format_RGB888)
             pm = QPixmap.fromImage(q.copy()).scaled(340, 340, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         else:
-            im = faces13.render(self.parts, self.yaw, 340, pitch=self.pitch, zoom=self.zoom, supersample=2)
+            im = faces13.render(self.parts, self.yaw, 340, pitch=self.pitch, zoom=self.zoom, supersample=2, fast=False)
             q = QImage(im.tobytes(), im.width, im.height, im.width * 3, QImage.Format_RGB888)
             pm = QPixmap.fromImage(q.copy())
         self.setPixmap(pm)
 
     def mousePressEvent(self, e):
-        self.last = (e.position().x(), e.position().y())
+        mx, my = e.position().x(), e.position().y()
+        if self.sculpt_mode and e.button() == Qt.LeftButton:
+            v = self._pick_vertex(mx, my)
+            if v is not None:
+                self.sculpt_anchor = (v, mx, my)
+                return
+        self.last = (mx, my)
 
     def mouseMoveEvent(self, e):
+        mx, my = e.position().x(), e.position().y()
+        if self.sculpt_anchor is not None:
+            center, sx, sy = self.sculpt_anchor
+            scale = (self.width() / 0.29) * float(self.zoom)
+            dx_cam = np.array([(mx - sx) / scale, -(my - sy) / scale, 0.0], np.float32)
+            disp_model = np.clip(dx_cam @ self._rot_matrix(), -0.016, 0.016)
+            self.sculpt_drag.emit(center, disp_model, False)
+            return
         if self.last is not None:
-            dx = e.position().x() - self.last[0]
-            dy = e.position().y() - self.last[1]
+            dx = mx - self.last[0]
+            dy = my - self.last[1]
             self.yaw += dx * 0.65
             self.pitch = max(-35.0, min(35.0, self.pitch + dy * 0.45))
-            self.last = (e.position().x(), e.position().y())
+            self.last = (mx, my)
             self.draw(fast=True)
 
     def mouseReleaseEvent(self, e):
+        if self.sculpt_anchor is not None:
+            center, sx, sy = self.sculpt_anchor
+            mx, my = e.position().x(), e.position().y()
+            scale = (self.width() / 0.29) * float(self.zoom)
+            dx_cam = np.array([(mx - sx) / scale, -(my - sy) / scale, 0.0], np.float32)
+            disp_model = np.clip(dx_cam @ self._rot_matrix(), -0.016, 0.016)
+            self.sculpt_anchor = None
+            self.sculpt_drag.emit(center, disp_model, True)
+            return
         if self.last is not None:
             self.last = None
             self.draw(fast=False)
@@ -160,7 +280,7 @@ class PreviewHead(QLabel):
 
 class FaceMakerPanel(QWidget):
     """Embedded Face Maker tab inside FacesTab: choose a player from the active PES 2013 teams,
-    load a portrait photo, adjust 3D shape & skin tone, and save or install in Kitserver GDB."""
+    load a portrait photo with zoom/pan, adjust colour & 3D head sculpt live, and save or install in GDB."""
     installed = Signal()
 
     def __init__(self, main, faces_tab):
@@ -170,9 +290,12 @@ class FaceMakerPanel(QWidget):
         self.template_bin = None
         self.hair_bin = None
         self.template_part = None
+        self.template_lm = None
         self.hair_part = None
         self.baked = None
         self.gdb_map = {}           # pid -> (face_path, hair_path)
+        self.sculpt_strokes = []    # committed [(center_3d, disp_3d, radius)]
+        self.live_stroke = None     # active drag stroke preview
 
         # ---- Column 1: Teams & Squad Players (matching the Squads tab) ----
         self.team_filter = QLineEdit(placeholderText="Filter team...")
@@ -189,35 +312,44 @@ class FaceMakerPanel(QWidget):
         col1.addWidget(self.player_list, 1)
         col1.addWidget(b_tpl)
 
-        # ---- Column 2: Portrait photo & 7 landmarks ----
+        # ---- Column 2: Portrait photo (with zoom/pan) & 7 landmarks ----
         self.canvas = LandmarkCanvas()
         b_photo = QPushButton("2. Load portrait photo...")
-        b_bake = QPushButton("Bake photo onto 3D head")
-        self.photo_note = QLabel("Drag the 7 dots onto the eyes, nose tip, mouth corners, forehead and chin.")
+        b_bake = QPushButton("Bake photo")
+        b_zface = QPushButton("Zoom to face")
+        b_zreset = QPushButton("Reset zoom")
+        self.photo_note = QLabel("Wheel = zoom, drag empty = pan, drag dots onto eyes/nose/mouth/forehead/chin.")
         self.photo_note.setWordWrap(True)
         col2 = QVBoxLayout()
         top2 = QHBoxLayout()
         top2.addWidget(b_photo)
         top2.addWidget(b_bake)
+        zoom2 = QHBoxLayout()
+        zoom2.addWidget(b_zface)
+        zoom2.addWidget(b_zreset)
         col2.addLayout(top2)
         col2.addWidget(self.canvas, 0, Qt.AlignHCenter)
+        col2.addLayout(zoom2)
         col2.addWidget(self.photo_note)
         col2.addStretch(1)
 
-        # ---- Column 3: Live 3D studio preview, sliders & Save/Install ----
+        # ---- Column 3: Live 3D studio preview, Colour & 3D Sculpt tabs, Save/Install ----
         self.preview = PreviewHead()
         self.show_orig = QCheckBox("Show original template (compare)")
-        self.s_shape = self._slider(0, 100, 45)
-        self.s_match = self._slider(0, 100, 35)
-        self.s_soft = self._slider(0, 100, 35)
+
+        # Mini-tab A: Colour & Blend
+        self.s_shape = self._slider(0, 100, 35)
+        self.s_match = self._slider(0, 100, 50)
+        self.s_soft = self._slider(0, 100, 55)
         self.s_bright = self._slider(-40, 40, 0)
         self.s_warm = self._slider(-30, 30, 0)
         self.l_shape, self.l_match, self.l_soft, self.l_bright, self.l_warm = (
-            QLabel("45%"), QLabel("35"), QLabel("35"), QLabel("0"), QLabel("0"),
+            QLabel("35%"), QLabel("50"), QLabel("55"), QLabel("0"), QLabel("0"),
         )
-        form = QFormLayout()
+        tab_col = QWidget()
+        f_col = QFormLayout(tab_col)
         for title, sl, lbl in (
-            ("3D head shape fit", self.s_shape, self.l_shape),
+            ("Photo 3D shape fit", self.s_shape, self.l_shape),
             ("Match skin tone", self.s_match, self.l_match),
             ("Edge softness", self.s_soft, self.l_soft),
             ("Brightness", self.s_bright, self.l_bright),
@@ -226,7 +358,42 @@ class FaceMakerPanel(QWidget):
             r = QHBoxLayout()
             r.addWidget(sl, 1)
             r.addWidget(lbl)
-            form.addRow(title, r)
+            f_col.addRow(title, r)
+
+        # Mini-tab B: 3D Sculpt (sliders + direct 3D drag pull/stretch)
+        self.cb_sculpt = QCheckBox("Drag 3D head to sculpt (pull/stretch)")
+        b_undo_sc = QPushButton("Undo")
+        b_reset_sc = QPushButton("Reset sculpt")
+        self.s_w = self._slider(-30, 30, 0)
+        self.s_h = self._slider(-30, 30, 0)
+        self.s_jaw = self._slider(-30, 30, 0)
+        self.s_nose = self._slider(-30, 30, 0)
+        self.s_cheek = self._slider(-30, 30, 0)
+        self.l_w, self.l_h, self.l_jaw, self.l_nose, self.l_cheek = (QLabel("0") for _ in range(5))
+        tab_sc = QWidget()
+        v_sc = QVBoxLayout(tab_sc)
+        sc_top = QHBoxLayout()
+        sc_top.addWidget(self.cb_sculpt, 1)
+        sc_top.addWidget(b_undo_sc)
+        sc_top.addWidget(b_reset_sc)
+        v_sc.addLayout(sc_top)
+        f_sc = QFormLayout()
+        for title, sl, lbl in (
+            ("Face width", self.s_w, self.l_w),
+            ("Face height / stretch", self.s_h, self.l_h),
+            ("Jaw width", self.s_jaw, self.l_jaw),
+            ("Nose size", self.s_nose, self.l_nose),
+            ("Cheeks", self.s_cheek, self.l_cheek),
+        ):
+            r = QHBoxLayout()
+            r.addWidget(sl, 1)
+            r.addWidget(lbl)
+            f_sc.addRow(title, r)
+        v_sc.addLayout(f_sc)
+
+        self.ctrl_tabs = QTabWidget()
+        self.ctrl_tabs.addTab(tab_col, "Colour & Blend")
+        self.ctrl_tabs.addTab(tab_sc, "3D Sculpt")
 
         self.pid_edit = QLineEdit(placeholderText="Player ID")
         self.name_edit = QLineEdit(placeholderText="Player name")
@@ -248,9 +415,9 @@ class FaceMakerPanel(QWidget):
 
         col3 = QVBoxLayout()
         col3.addWidget(self.preview, 0, Qt.AlignHCenter)
-        col3.addWidget(QLabel("Drag to orbit, scroll to zoom, double-click to reset."), 0, Qt.AlignHCenter)
+        col3.addWidget(QLabel("Left-drag: orbit (or sculpt in 3D Sculpt tab). Right-drag: orbit. Wheel: zoom."), 0, Qt.AlignHCenter)
         col3.addWidget(self.show_orig)
-        col3.addLayout(form)
+        col3.addWidget(self.ctrl_tabs)
         col3.addLayout(id_row)
         col3.addLayout(act_row)
         col3.addWidget(self.status)
@@ -268,14 +435,22 @@ class FaceMakerPanel(QWidget):
         b_tpl.clicked.connect(self.load_custom_template)
         b_photo.clicked.connect(self.load_photo)
         b_bake.clicked.connect(self.bake)
+        b_zface.clicked.connect(self.canvas.zoom_to_face)
+        b_zreset.clicked.connect(self.canvas.reset_zoom)
         self.canvas.changed.connect(self.bake)
         self.show_orig.toggled.connect(lambda _: self.refresh_preview(fast=False))
         self.s_shape.valueChanged.connect(lambda v: (self.l_shape.setText("%d%%" % v), self.refresh_preview(fast=True)))
         self.s_shape.sliderReleased.connect(lambda: self.refresh_preview(fast=False))
         for sl, lbl in ((self.s_match, self.l_match), (self.s_soft, self.l_soft),
-                        (self.s_bright, self.l_bright), (self.s_warm, self.l_warm)):
+                        (self.s_bright, self.l_bright), (self.s_warm, self.l_warm),
+                        (self.s_w, self.l_w), (self.s_h, self.l_h), (self.s_jaw, self.l_jaw),
+                        (self.s_nose, self.l_nose), (self.s_cheek, self.l_cheek)):
             sl.valueChanged.connect(lambda v, l=lbl: (l.setText(str(v)), self.refresh_preview(fast=True)))
             sl.sliderReleased.connect(lambda: self.refresh_preview(fast=False))
+        self.cb_sculpt.toggled.connect(self._toggle_sculpt)
+        self.preview.sculpt_drag.connect(self._on_sculpt_drag)
+        b_undo_sc.clicked.connect(self.undo_sculpt)
+        b_reset_sc.clicked.connect(self.reset_sculpt)
         b_save.clicked.connect(self.save_bin)
         b_gdb.clicked.connect(self.install_gdb)
 
@@ -285,6 +460,50 @@ class FaceMakerPanel(QWidget):
         s.setRange(lo, hi)
         s.setValue(val)
         return s
+
+    def _toggle_sculpt(self, on):
+        self.preview.sculpt_mode = bool(on)
+        self.preview.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
+
+    def _on_sculpt_drag(self, center, disp, finished):
+        stroke = (center, disp, 0.028)
+        if finished:
+            if float(np.linalg.norm(disp)) > 0.0005:
+                self.sculpt_strokes.append(stroke)
+            self.live_stroke = None
+            self.refresh_preview(fast=False)
+        else:
+            self.live_stroke = stroke
+            self.refresh_preview(fast=True)
+
+    def undo_sculpt(self):
+        if self.sculpt_strokes:
+            self.sculpt_strokes.pop()
+            self.refresh_preview(fast=False)
+
+    def reset_sculpt(self):
+        self.sculpt_strokes.clear()
+        self.live_stroke = None
+        for sl in (self.s_w, self.s_h, self.s_jaw, self.s_nose, self.s_cheek):
+            sl.blockSignals(True)
+            sl.setValue(0)
+            sl.blockSignals(False)
+        for lbl in (self.l_w, self.l_h, self.l_jaw, self.l_nose, self.l_cheek):
+            lbl.setText("0")
+        self.refresh_preview(fast=False)
+
+    def sculpt_params(self):
+        strokes = list(self.sculpt_strokes)
+        if self.live_stroke is not None:
+            strokes.append(self.live_stroke)
+        return facemaker13.SculptParams(
+            width=self.s_w.value(),
+            height=self.s_h.value(),
+            jaw=self.s_jaw.value(),
+            nose=self.s_nose.value(),
+            cheeks=self.s_cheek.value(),
+            strokes=strokes,
+        )
 
     def game(self):
         return gamefiles.game_dir(self.main.gdb_field.text())
@@ -368,7 +587,8 @@ class FaceMakerPanel(QWidget):
         src = self._source_of(k)
         face_bin, hair_bin, note = self._load_player_template(src, pid)
         if face_bin:
-            self.set_template(face_bin, hair_bin, pid=str(pid), name=name, note=note, hair_rgb=self._player_hair_rgb(src, pid))
+            self.set_template(face_bin, hair_bin, pid=str(pid), name=name, note=note,
+                              hair_rgb=self._player_hair_rgb(src, pid))
         else:
             self.status.setText("Selected %s (ID %d). %s" % (name, pid, note))
 
@@ -378,7 +598,7 @@ class FaceMakerPanel(QWidget):
         try:
             a = src.padr(pid)
             if (src.data[a + 167] >> 6) & 1:
-                return None                          # preset hair already carries its own colour texture
+                return None
             r = ((struct.unpack_from("<H", src.data, a + 174)[0] >> 7) & 63) * 255 // 63
             g = ((struct.unpack_from("<H", src.data, a + 178)[0] >> 3) & 63) * 255 // 63
             b = ((struct.unpack_from("<H", src.data, a + 180)[0] >> 4) & 63) * 255 // 63
@@ -392,7 +612,6 @@ class FaceMakerPanel(QWidget):
         """Load the best available 3D template face + hair for `pid` (GDB -> preset dt0c/dt0f -> dt0c #131 base)."""
         face_bin = hair_bin = None
         notes = []
-        # 1. Kitserver GDB face if mapped
         if pid in self.gdb_map:
             fp, hp = self.gdb_map[pid]
             if fp and os.path.isfile(fp):
@@ -408,7 +627,6 @@ class FaceMakerPanel(QWidget):
                     pass
 
         game = self.game()
-        # 2. Game .img files (preset face/hair or default base head dt0c #131 + Edit Mode hair)
         if game:
             try:
                 a = src.padr(pid)
@@ -450,11 +668,14 @@ class FaceMakerPanel(QWidget):
         """Set the 3D template head (and optional hair) and re-bake if a photo is already loaded."""
         try:
             self.template_part = faces13.load(face_bin)
+            self.template_lm = facemaker13.template_landmarks(self.template_part[0])
         except faces13.FaceError as e:
             self.status.setText("Invalid template face: %s" % e)
             return
         self.template_bin = face_bin
         self.hair_bin = hair_bin
+        self.sculpt_strokes.clear()
+        self.live_stroke = None
         try:
             if hair_bin:
                 hm, ht = faces13.load(hair_bin)
@@ -478,7 +699,7 @@ class FaceMakerPanel(QWidget):
         else:
             self.refresh_preview(fast=False)
             if note:
-                self.status.setText(note + " Now load a portrait photo.")
+                self.status.setText(note + " Now load a portrait photo or use 3D Sculpt.")
 
     def load_custom_template(self):
         files, _ = QFileDialog.getOpenFileNames(
@@ -513,14 +734,14 @@ class FaceMakerPanel(QWidget):
             return
         try:
             im = Image.open(path).convert("RGB")
-            if max(im.size) > 1200:
-                im.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+            if max(im.size) > 1400:
+                im.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
             pts, auto = facemaker13.detect_photo_landmarks(im)
             self.canvas.set_photo(im, pts)
             self.photo_note.setText(
-                "Landmarks detected automatically with MediaPipe. Drag any dot to fine-tune."
+                "MediaPipe landmarks detected (auto-zoomed). Wheel=zoom, drag dots to fine-tune."
                 if auto else
-                "Estimated landmarks placed. Drag the 7 dots onto the eyes, nose, mouth, forehead & chin."
+                "Auto-zoomed to face. Wheel=zoom, drag empty=pan, drag the 7 dots onto eyes/nose/mouth/forehead/chin."
             )
             if self.template_bin:
                 self.bake()
@@ -539,7 +760,7 @@ class FaceMakerPanel(QWidget):
             self.baked = facemaker13.bake_face(self.template_bin, self.canvas.pil, self.canvas.points)
             self.show_orig.setChecked(False)
             self.refresh_preview(fast=False)
-            self.status.setText("Baked onto PES 2013 3D head. Adjust 3D shape, skin tone or edge softness.")
+            self.status.setText("Baked onto PES 2013 3D head. Tune Colour & Blend or 3D Sculpt.")
         except Exception as e:
             self.status.setText("Bake failed: %s" % e)
 
@@ -548,23 +769,38 @@ class FaceMakerPanel(QWidget):
             self.preview.parts = []
             self.preview.draw(fast=fast)
             return
-        if self.baked is None or self.show_orig.isChecked():
+        sc = self.sculpt_params()
+        if self.show_orig.isChecked():
             parts = [self.template_part]
-        else:
+        elif self.baked is not None:
             tex = self.baked.composite_image(self.colour_settings())
-            meshes = self.baked.preview_meshes(self.s_shape.value() / 100.0)
+            meshes = self.baked.preview_meshes(self.s_shape.value() / 100.0, sculpt=sc)
             parts = [(meshes, tex)]
+        else:
+            # Allow 3D sculpting directly on the player's existing head even without a photo
+            has_s = bool(sc.width or sc.height or sc.jaw or sc.nose or sc.cheeks or sc.strokes)
+            if has_s and self.template_lm is not None:
+                wf = facemaker13.make_sculpt_warp(self.template_lm, sc)
+                meshes = [(wf(m[0], 1.0), m[1], m[2], faces13._compute_normals(wf(m[0], 1.0), m[2]))
+                          for m in self.template_part[0]]
+                parts = [(meshes, self.template_part[1])]
+            else:
+                parts = [self.template_part]
         if self.hair_part is not None:
             parts.append(self.hair_part)
         self.preview.parts = parts
         self.preview.draw(fast=fast)
 
     def _build(self):
-        if self.baked is None:
-            QMessageBox.warning(self, "Face Maker", "Select a player and load a portrait photo first.")
+        if self.template_bin is None:
+            QMessageBox.warning(self, "Face Maker", "Select a player or load a template .bin first.")
             return None
+        sc = self.sculpt_params()
         try:
-            return self.baked.build_bin(self.colour_settings(), shape_fit=self.s_shape.value() / 100.0)
+            if self.baked is not None:
+                return self.baked.build_bin(self.colour_settings(), shape_fit=self.s_shape.value() / 100.0, sculpt=sc)
+            wf = facemaker13.make_sculpt_warp(self.template_lm, sc)
+            return facemaker13.repack_face_bin(self.template_bin, self.template_part[1], warp_fn=wf, shape_fit=1.0)
         except Exception as e:
             QMessageBox.warning(self, "Face Maker", "Could not build face .bin: %s" % e)
             return None

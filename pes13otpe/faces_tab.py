@@ -28,7 +28,7 @@ class Head(QLabel):
             self.setText("Choose a face")
             return
         if fast:
-            im = faces13.render(self.parts, self.yaw, 240, pitch=self.pitch, zoom=self.zoom, supersample=1)
+            im = faces13.render(self.parts, self.yaw, 210, pitch=self.pitch, zoom=self.zoom, supersample=1, fast=True)
             q = QImage(im.tobytes(), im.width, im.height, im.width * 3, QImage.Format_RGB888)
             pm = QPixmap.fromImage(q.copy()).scaled(480, 480, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
         else:

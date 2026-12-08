@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.30
+
+- **Face Maker: portrait zoom & pan** — mouse-wheel zoom (up to 10×), drag empty space to pan, auto-zoom to face on photo load, plus *Zoom to face* and *Reset zoom* buttons so even waist-up photos can be aligned with pixel precision.
+- **Faces: faster 3D renderer (~8–12 FPS while dragging)** — cached pixel grids, vectorized triangle culling, and per-vertex Gouraud shading during interactive dragging/sculpting, with 2× anti-aliased studio quality on release.
+- **Face Maker: live 3D Sculpt tab & seamless edge feathering** — new *3D Sculpt* tab with live sliders (*Face width*, *Face height / stretch*, *Jaw width*, *Nose size*, *Cheeks*) plus direct **Drag 3D head to sculpt (pull/stretch)** mode with *Undo* and *Reset sculpt* (works with or without a photo and saves directly into the PES 2013 `KTMDL` `.bin`). Added Gaussian UV alpha feathering to eliminate cheek/jaw seams.
+
 ## 0.0.29
 
 - **Fixed dark polygon blotches in 3D head preview**: corrected triangle-strip alternating winding order when computing smooth normals for warped `KTMDL` meshes.

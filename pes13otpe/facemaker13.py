@@ -6,13 +6,13 @@ native 256x512 UV skin atlas with skin-tone matching and edge feathering, encode
 DXT1 DDS with mipmaps, and repacks a ready-to-play PES 2013 WESYS face .bin.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import io
 import re
 import struct
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from . import afs, faces13
 
@@ -394,10 +394,85 @@ def warp_ktmdl(ktmdl_bytes, warp_fn, strength=1.0):
     return bytes(buf)
 
 
-class BakedFace:
-    """Holds intermediate UV-baked skin layers and 3D shape warp so colour & shape adjustments update live."""
+@dataclass
+class SculptParams:
+    """Interactive 3D head sculpt adjustments (-30..+30) + freehand 3D drag strokes."""
+    width: int = 0
+    height: int = 0
+    jaw: int = 0
+    nose: int = 0
+    cheeks: int = 0
+    strokes: list = field(default_factory=list)   # [(center_3d (3,), delta_3d (3,), radius float)]
 
-    def __init__(self, template_bin, meshes, native_rgba, photo_rgb, alpha, edge, donor, desired, warp_fn=None):
+
+def make_sculpt_warp(xyz_lm, sculpt, base_warp=None, shape_fit=0.0):
+    """Combine photo shape-fit warp + anatomical sliders + interactive 3D drag strokes into one warp(pos, s)."""
+    eye_r, eye_l, nose, mouth_r, mouth_l, forehead, chin = np.asarray(xyz_lm, np.float64)
+    cx = 0.5 * (eye_r[0] + eye_l[0])
+    cy = 0.5 * (forehead[1] + chin[1])
+    chin_y = float(chin[1])
+    jaw_y = float(0.5 * (mouth_r[1] + chin_y))
+
+    has_sculpt = (sculpt is not None and (
+        sculpt.width or sculpt.height or sculpt.jaw or sculpt.nose or sculpt.cheeks or sculpt.strokes
+    ))
+
+    def combined(pos, strength=1.0):
+        p = np.asarray(pos, np.float64)
+        if base_warp is not None and shape_fit > 0.0:
+            p = base_warp(p, shape_fit).astype(np.float64)
+        if not has_sculpt or strength <= 0.0:
+            return p.astype(np.float32)
+
+        delta = np.zeros_like(p)
+        neck_gate = np.clip((p[:, 1] - (chin_y - 0.014)) / 0.028, 0.0, 1.0)
+        front_gate = np.clip((p[:, 2] + 0.020) / 0.060, 0.0, 1.0)
+        head_gate = neck_gate * front_gate
+
+        if sculpt.width:
+            # Widen / narrow face horizontally
+            delta[:, 0] += (p[:, 0] - cx) * (sculpt.width / 30.0) * 0.14 * head_gate
+        if sculpt.height:
+            # Stretch / shorten face vertically around mid-face
+            delta[:, 1] += (p[:, 1] - cy) * (sculpt.height / 30.0) * 0.12 * head_gate
+        if sculpt.jaw:
+            # Widen / slim lower jaw & chin area
+            jw = np.exp(-((p[:, 1] - jaw_y) / 0.038) ** 2) * neck_gate
+            delta[:, 0] += (p[:, 0] - cx) * (sculpt.jaw / 30.0) * 0.22 * jw
+        if sculpt.nose:
+            # Push / pull nose protrusion (+z) and slight length (-y)
+            nd = np.linalg.norm(p - nose, axis=1)
+            nw = np.exp(-(nd / 0.028) ** 2) * neck_gate
+            k = sculpt.nose / 30.0
+            delta[:, 2] += k * 0.010 * nw
+            delta[:, 1] -= k * 0.005 * nw
+        if sculpt.cheeks:
+            # Fuller / slimmer cheekbones
+            c_r = 0.55 * eye_r + 0.45 * mouth_r + np.array([-0.012, 0.004, 0.0])
+            c_l = 0.55 * eye_l + 0.45 * mouth_l + np.array([0.012, 0.004, 0.0])
+            cw = np.maximum(
+                np.exp(-(np.linalg.norm(p - c_r, axis=1) / 0.032) ** 2),
+                np.exp(-(np.linalg.norm(p - c_l, axis=1) / 0.032) ** 2),
+            ) * neck_gate
+            k = sculpt.cheeks / 30.0
+            delta[:, 0] += np.sign(p[:, 0] - cx) * k * 0.008 * cw
+            delta[:, 2] += k * 0.006 * cw
+
+        for center, disp, rad in sculpt.strokes:
+            d2 = np.sum((p - np.asarray(center, np.float64)) ** 2, axis=1)
+            w = np.exp(-d2 / (2.0 * max(float(rad), 0.01) ** 2)) * neck_gate
+            delta += w[:, None] * np.asarray(disp, np.float64)[None, :]
+
+        delta = np.clip(delta, -0.022, 0.022)
+        return (p + float(strength) * delta).astype(np.float32)
+
+    return combined
+
+
+class BakedFace:
+    """Holds intermediate UV-baked skin layers and 3D shape warp so colour & sculpt adjustments update live."""
+
+    def __init__(self, template_bin, meshes, native_rgba, photo_rgb, alpha, edge, donor, desired, warp_fn=None, xyz_lm=None):
         self.template_bin = template_bin
         self.meshes = meshes
         self.native_rgba = native_rgba      # H x W x 4 uint8
@@ -407,15 +482,21 @@ class BakedFace:
         self.donor = donor                  # (3,) float32
         self.desired = desired              # (3,) float32
         self.warp_fn = warp_fn
+        self.xyz_lm = xyz_lm if xyz_lm is not None else template_landmarks(meshes)
 
-    def preview_meshes(self, shape_fit=0.0):
-        """Return template meshes optionally warped by `shape_fit` (0.0..1.0) with recomputed smooth normals."""
-        if self.warp_fn is None or shape_fit <= 0.0:
+    def _combined_warp(self, shape_fit=0.0, sculpt=None):
+        return make_sculpt_warp(self.xyz_lm, sculpt, self.warp_fn, shape_fit)
+
+    def preview_meshes(self, shape_fit=0.0, sculpt=None):
+        """Return template meshes warped by `shape_fit` + `sculpt` with recomputed smooth outward normals."""
+        has_s = sculpt is not None and (sculpt.width or sculpt.height or sculpt.jaw or sculpt.nose or sculpt.cheeks or sculpt.strokes)
+        if (self.warp_fn is None or shape_fit <= 0.0) and not has_s:
             return self.meshes
+        wf = self._combined_warp(shape_fit, sculpt)
         out = []
         for mesh in self.meshes:
             pos, uv, tri = mesh[0], mesh[1], mesh[2]
-            npos = self.warp_fn(pos, shape_fit)
+            npos = wf(pos, 1.0)
             nnrm = faces13._compute_normals(npos, tri)
             out.append((npos, uv, tri, nnrm))
         return out
@@ -429,11 +510,13 @@ class BakedFace:
         )
         return Image.fromarray(out, "RGBA")
 
-    def build_bin(self, settings=FaceColour(), shape_fit=0.0):
-        """Warp KTMDL near+far (if shape_fit > 0), encode blended texture to DXT1 DDS, and repack WESYS .bin."""
+    def build_bin(self, settings=FaceColour(), shape_fit=0.0, sculpt=None):
+        """Warp KTMDL near+far, encode blended texture to DXT1 DDS, and repack WESYS .bin."""
+        has_s = sculpt is not None and (sculpt.width or sculpt.height or sculpt.jaw or sculpt.nose or sculpt.cheeks or sculpt.strokes)
+        wf = self._combined_warp(shape_fit, sculpt) if ((self.warp_fn is not None and shape_fit > 0.0) or has_s) else None
         return repack_face_bin(
             self.template_bin, self.composite_image(settings),
-            warp_fn=self.warp_fn, shape_fit=shape_fit,
+            warp_fn=wf, shape_fit=1.0 if wf is not None else 0.0,
         )
 
 
@@ -613,7 +696,14 @@ def bake_face(template_bin, photo_img, photo_lm):
     photo_rgb[valid_px] = sums[valid_px] / weights[valid_px, None]
     alpha = np.where(valid_px, 0.96 * np.clip(weights / 0.25, 0.0, 1.0), 0.0).astype(np.float32)
 
-    return BakedFace(template_bin, meshes, native_rgba, photo_rgb, alpha, soft_edge, donor, desired, warp_fn=warp_fn)
+    # Smooth UV alpha & soft_edge with Gaussian feathering so cheek/jaw transitions never show a hard seam
+    alpha_im = Image.fromarray(np.clip(alpha * 255.0, 0, 255).astype(np.uint8), "L")
+    alpha = np.minimum(alpha, np.asarray(alpha_im.filter(ImageFilter.GaussianBlur(radius=4)), np.float32) / 255.0)
+    edge_im = Image.fromarray(np.clip(soft_edge * 255.0, 0, 255).astype(np.uint8), "L")
+    soft_edge = np.asarray(edge_im.filter(ImageFilter.GaussianBlur(radius=5)), np.float32) / 255.0
+
+    return BakedFace(template_bin, meshes, native_rgba, photo_rgb, alpha, soft_edge, donor, desired,
+                     warp_fn=warp_fn, xyz_lm=xyz_lm)
 
 
 # ------------------------------------------------------------------ DXT1 (BC1) DDS encoder & WESYS repacker
