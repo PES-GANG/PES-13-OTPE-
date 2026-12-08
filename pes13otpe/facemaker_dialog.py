@@ -415,12 +415,12 @@ class FaceMakerPanel(QWidget):
 
         # Mini-tab A: Colour & Blend
         self.s_shape = self._slider(0, 100, 35)
-        self.s_match = self._slider(0, 100, 50)
-        self.s_soft = self._slider(0, 100, 55)
+        self.s_match = self._slider(0, 100, 65)
+        self.s_soft = self._slider(0, 100, 50)
         self.s_bright = self._slider(-40, 40, 0)
         self.s_warm = self._slider(-30, 30, 0)
         self.l_shape, self.l_match, self.l_soft, self.l_bright, self.l_warm = (
-            QLabel("35%"), QLabel("50"), QLabel("55"), QLabel("0"), QLabel("0"),
+            QLabel("35%"), QLabel("65"), QLabel("50"), QLabel("0"), QLabel("0"),
         )
         tab_col = QWidget()
         f_col = QFormLayout(tab_col)

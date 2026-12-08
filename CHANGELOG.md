@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.32
+
+- **Face Maker: exact PES 2013 anatomical landmark heights** — calibrated mouth (`y = -0.014 m`), nose base (`+0.009 m`), eyebrows (`+0.068 m`), and forehead (`+0.105 m`) directly against real PES 2013 `KTMDL` heads so lips, moustache and brows align cleanly without shifting upward.
+- **Face Maker: rounded forehead temples, symmetric brow warp, and white-balance skin matching** — expanded the 19-point contour polygon to include left/right forehead temples, enforced left/right vertical symmetry on eye/brow 3D shape warps, and upgraded `blend_skin` to multiplicative white-balance matching (default `65`) so warm indoor photos blend naturally into template heads.
+
 ## 0.0.31
 
 - **Face Maker: 19-point draggable wireframe face mask** — replaces the 7 loose dots with a connected translucent wireframe mask over the portrait PNG (outer face contour, eyebrows, inner/outer eye corners, nose bridge/tip/base, upper/lower/corner lips, jaw and chin). Hover any dot to see its label without cluttering the face.

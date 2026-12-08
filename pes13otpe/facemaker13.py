@@ -61,19 +61,25 @@ class FaceColour:
 
 
 def blend_skin(native, photo, alpha, edge, donor, desired, settings=FaceColour()):
-    """Composite RGB skin texture using AKralani/pes-2021-ai-face-generator's blend_skin algorithm."""
+    """Composite RGB skin texture with smooth white-balance & skin-tone matching."""
     match = settings.match / 100.0
-    target = np.asarray(donor, np.float32)
-    if settings.target is not None:
-        target = np.frombuffer(bytes.fromhex(settings.target[1:]), dtype=np.uint8).astype(np.float32)
     donor_f = np.asarray(donor, np.float32)
     desired_f = np.asarray(desired, np.float32)
-    automatic = 0.78 * np.clip(desired_f - donor_f, -38.0, 38.0)
+    target = donor_f
+    if settings.target is not None:
+        target = np.frombuffer(bytes.fromhex(settings.target[1:]), dtype=np.uint8).astype(np.float32)
+    # Tint surrounding uncovered template skin (ears, scalp, neck) toward photo tone when match < 1
+    automatic = 0.85 * np.clip(desired_f - donor_f, -45.0, 45.0)
     tint = (1.0 - match) * automatic
-    distance = np.linalg.norm((native.astype(np.float32) - donor_f) / np.array([100.0, 80.0, 75.0], np.float32), axis=-1)
+    distance = np.linalg.norm((native.astype(np.float32) - donor_f) / np.array([105.0, 85.0, 80.0], np.float32), axis=-1)
     base = np.clip(native.astype(np.float32) + np.exp(-(distance ** 2))[..., None] * tint, 0.0, 255.0)
+
+    # Smooth multiplicative white-balance + additive tone match so yellow indoor photos match template skin naturally
+    ratio = np.clip((target + 16.0) / (desired_f + 16.0), 0.72, 1.38)
+    photo_f = photo.astype(np.float32)
+    balanced = photo_f * (1.0 + match * (ratio - 1.0))
     adjustment = settings.brightness + np.array([0.75, 0.0, -0.75], np.float32) * settings.warmth
-    colour = np.clip(photo.astype(np.float32) + match * (target - desired_f) + adjustment, 0.0, 255.0)
+    colour = np.clip(balanced + adjustment, 0.0, 255.0)
     opacity = (alpha * (1.0 - (settings.softness / 100.0) * (1.0 - edge)))[..., None]
     return np.clip(base * (1.0 - opacity) + colour * opacity, 0.0, 255.0).astype(np.uint8)
 
@@ -123,40 +129,42 @@ def template_landmarks(meshes):
         d = (pts[:, 0] - tx) ** 2 + (pts[:, 1] - ty) ** 2
         return pts[int(np.argmin(d))].copy()
 
+    # Chin first so we can measure exact PES 2013 facial height H = eye_y - chin_y (~0.118 m)
+    chin_band = (np.abs(skin_pos[:, 0] - eye_mid_x) < eye_sep * 0.30) & (skin_pos[:, 1] < nose_tip[1] - 0.050) & (skin_pos[:, 2] > 0.045)
+    if chin_band.any():
+        cand = skin_pos[chin_band]
+        chin = cand[int(np.argmax(-cand[:, 1] + 0.35 * cand[:, 2]))].copy()
+    else:
+        chin = nearest_front(eye_mid_x, eye_y - 0.118, z_min=0.04)
+    H = max(float(eye_y - chin[1]), 0.095)
+
     # Eyes (0..3)
     r_eye_out = np.array([eye_r[0] - er_w, eye_r[1], eye_r[2]], np.float32)
     r_eye_in = np.array([eye_r[0] + er_w, eye_r[1], eye_r[2]], np.float32)
     l_eye_in = np.array([eye_l[0] - el_w, eye_l[1], eye_l[2]], np.float32)
     l_eye_out = np.array([eye_l[0] + el_w, eye_l[1], eye_l[2]], np.float32)
 
-    # Eyebrows (4..7)
-    brow_y = eye_y + 0.36 * eye_to_nose
-    r_brow_out = nearest_front(eye_r[0] - er_w * 1.35, brow_y - 0.002, z_min=0.05)
-    r_brow_in = nearest_front(eye_r[0] + er_w * 0.95, brow_y + 0.001, z_min=0.06)
-    l_brow_in = nearest_front(eye_l[0] - el_w * 0.95, brow_y + 0.001, z_min=0.06)
-    l_brow_out = nearest_front(eye_l[0] + el_w * 1.35, brow_y - 0.002, z_min=0.05)
+    # Eyebrows (4..7) — measured at y = eye_y + 0.11 * H (~+0.068 m)
+    brow_y = eye_y + 0.11 * H
+    r_brow_out = nearest_front(eye_r[0] - er_w * 1.35, brow_y, z_min=0.05)
+    r_brow_in = nearest_front(eye_r[0] + er_w * 0.95, brow_y - 0.001, z_min=0.06)
+    l_brow_in = nearest_front(eye_l[0] - el_w * 0.95, brow_y - 0.001, z_min=0.06)
+    l_brow_out = nearest_front(eye_l[0] + el_w * 1.35, brow_y, z_min=0.05)
 
-    # Nose (8..10)
-    nose_top = nearest_front(eye_mid_x, eye_y + 0.04 * eye_to_nose, z_min=0.07)
-    nose_base = nearest_front(eye_mid_x, nose_tip[1] - 0.24 * eye_to_nose, z_min=0.07)
+    # Nose (8..10) — bridge +0.053, tip +0.020, base +0.009
+    nose_top = nearest_front(eye_mid_x, eye_y - 0.02 * H, z_min=0.07)
+    nose_base = nearest_front(eye_mid_x, eye_y - 0.39 * H, z_min=0.07)
 
-    # Mouth (11..14)
-    mouth_y = nose_tip[1] - 0.62 * eye_to_nose
+    # Mouth (11..14) — measured at y = eye_y - 0.58 * H (~-0.014 m)
+    mouth_y = eye_y - 0.58 * H
     m_right = nearest_front(eye_mid_x - 0.42 * eye_sep, mouth_y, z_min=0.05)
-    lip_top = nearest_front(eye_mid_x, mouth_y + 0.16 * eye_to_nose, z_min=0.06)
+    lip_top = nearest_front(eye_mid_x, eye_y - 0.53 * H, z_min=0.06)
     m_left = nearest_front(eye_mid_x + 0.42 * eye_sep, mouth_y, z_min=0.05)
-    lip_bot = nearest_front(eye_mid_x, mouth_y - 0.18 * eye_to_nose, z_min=0.06)
+    lip_bot = nearest_front(eye_mid_x, eye_y - 0.65 * H, z_min=0.06)
 
-    # Contour (15..18): Forehead, Jaw R, Chin, Jaw L
-    forehead = nearest_front(eye_mid_x, eye_y + 1.15 * eye_to_nose, z_min=0.05)
-    chin_band = (np.abs(skin_pos[:, 0] - eye_mid_x) < eye_sep * 0.30) & (skin_pos[:, 1] < mouth_y - 0.015) & (skin_pos[:, 2] > 0.045)
-    if chin_band.any():
-        cand = skin_pos[chin_band]
-        chin = cand[int(np.argmax(-cand[:, 1] + 0.35 * cand[:, 2]))].copy()
-    else:
-        chin = nearest_front(eye_mid_x, mouth_y - 0.95 * eye_to_nose, z_min=0.04)
-
-    jaw_y = 0.5 * (mouth_y + float(chin[1])) + 0.005
+    # Contour (15..18): Forehead (~+0.105 m), Jaw R/L (~-0.026 m), Chin (~-0.063 m)
+    forehead = nearest_front(eye_mid_x, eye_y + 0.42 * H, z_min=0.05)
+    jaw_y = eye_y - 0.68 * H
     jaw_r = nearest_front(eye_mid_x - 1.05 * eye_sep, jaw_y, z_min=0.03)
     jaw_l = nearest_front(eye_mid_x + 1.05 * eye_sep, jaw_y, z_min=0.03)
 
@@ -398,8 +406,13 @@ def _fit_shape_warp(xyz_lm, photo_lm):
     aligned = (a0 @ rot) * scale + cb
     delta_2d = aligned - tpl_2d
     delta_3d = np.column_stack([delta_2d[:, 0], -delta_2d[:, 1], np.zeros(len(xyz))])
-    # Clamp landmark shifts to +/-7 mm so rigged eyelids, lips and neck stay clean
-    delta_3d = np.clip(delta_3d, -0.007, 0.007)
+    # Clamp landmark shifts to +/-6 mm and enforce left/right vertical symmetry on eyes & brows
+    # so tiny 2-3 px click differences never twist one eyebrow higher than the other
+    delta_3d = np.clip(delta_3d, -0.006, 0.006)
+    if len(delta_3d) >= 19:
+        for a_i, b_i in ((0, 3), (1, 2), (4, 7), (5, 6), (11, 13), (16, 18)):
+            avg_y = 0.5 * (delta_3d[a_i, 1] + delta_3d[b_i, 1])
+            delta_3d[a_i, 1] = delta_3d[b_i, 1] = avg_y
 
     centre = xyz.mean(axis=0)
     face_scale = max(float(np.ptp(xyz[:, 0])), 0.04)
@@ -670,17 +683,24 @@ def bake_face(template_bin, photo_img, photo_lm):
     face_rx = max(float(eye_l[0] - eye_r[0]) * 1.18, 0.062)
     face_ry = max(0.5 * (forehead_y - chin_y) * 1.08, 0.080)
 
-    # Photo-space mask from the user's placed 6-point outer contour polygon (blurred for soft edge)
+    # Photo-space mask from the user's placed contour polygon with rounded forehead temples
+    # (prevents the triangle Forehead->BrowOut from cutting off the left/right forehead corners!)
     from PIL import ImageDraw
     if len(photo_lm) >= 19:
-        poly = [(float(photo_lm[i, 0]), float(photo_lm[i, 1])) for i in CONTOUR_INDICES]
-        # Slightly expand contour outward by 6% from its centroid so cheeks/forehead include full skin
-        pcx = sum(x for x, _ in poly) / len(poly)
-        pcy = sum(y for _, y in poly) / len(poly)
-        poly = [(pcx + (x - pcx) * 1.06, pcy + (y - pcy) * 1.06) for x, y in poly]
+        fh_p = photo_lm[15]
+        rb_p, lb_p = photo_lm[4], photo_lm[7]
+        jr_p, ch_p, jl_p = photo_lm[16], photo_lm[17], photo_lm[18]
+        # Add rounded upper-temple vertices between Forehead and outer brows
+        temple_r = np.array([rb_p[0] + (fh_p[0] - rb_p[0]) * 0.12, fh_p[1] + (rb_p[1] - fh_p[1]) * 0.22])
+        temple_l = np.array([lb_p[0] + (fh_p[0] - lb_p[0]) * 0.12, fh_p[1] + (lb_p[1] - fh_p[1]) * 0.22])
+        # Slightly raise top of forehead toward hairline
+        fh_top = fh_p + np.array([0.0, -(rb_p[1] - fh_p[1]) * 0.22])
+        raw_poly = [fh_top, temple_r, rb_p, jr_p, ch_p, jl_p, lb_p, temple_l]
+        pc = np.mean(raw_poly, axis=0)
+        poly = [(float(pc[0] + (p[0] - pc[0]) * 1.08), float(pc[1] + (p[1] - pc[1]) * 1.08)) for p in raw_poly]
         mask_im = Image.new("L", (pw, ph), 0)
         ImageDraw.Draw(mask_im).polygon(poly, fill=255)
-        blur_r = max(3, int(max(np.ptp(photo_lm[:, 0]), 20.0) * 0.06))
+        blur_r = max(4, int(max(np.ptp(photo_lm[:, 0]), 24.0) * 0.075))
         photo_mask = np.asarray(mask_im.filter(ImageFilter.GaussianBlur(radius=blur_r)), np.float32) / 255.0
     else:
         photo_mask = np.ones((ph, pw), np.float32)
@@ -722,13 +742,13 @@ def bake_face(template_bin, photo_img, photo_lm):
         if not valid.any():
             continue
 
-        # Smooth 3D face-oval mask (excludes ears, neck, back of scalp)
+        # Smooth 3D face-oval mask (covers full forehead up to hairline, excludes ears & neck)
         p3v = p3[valid]
-        oval_3d = np.hypot((p3v[:, 0] - face_cx) / face_rx, (p3v[:, 1] - face_cy) / face_ry)
-        oval_3d_w = np.clip((1.05 - oval_3d) / 0.25, 0.0, 1.0)
-        forehead_w = np.clip((forehead_y + 0.010 - p3v[:, 1]) / 0.026, 0.0, 1.0)
-        jaw_w = np.clip((p3v[:, 1] - chin_y + 0.012) / 0.026, 0.0, 1.0)
-        front_z_w = np.clip((p3v[:, 2] - 0.035) / 0.035, 0.0, 1.0)
+        oval_3d = np.hypot((p3v[:, 0] - face_cx) / (face_rx * 1.08), (p3v[:, 1] - (face_cy + 0.008)) / (face_ry * 1.12))
+        oval_3d_w = np.clip((1.08 - oval_3d) / 0.28, 0.0, 1.0)
+        forehead_w = np.clip((forehead_y + 0.026 - p3v[:, 1]) / 0.028, 0.0, 1.0)
+        jaw_w = np.clip((p3v[:, 1] - chin_y + 0.014) / 0.026, 0.0, 1.0)
+        front_z_w = np.clip((p3v[:, 2] - 0.032) / 0.035, 0.0, 1.0)
 
         # Photo-space contour mask (only projects pixels inside the user's placed face mask)
         p2v = p2[valid]
