@@ -46,18 +46,20 @@ class FacesTab(QWidget):
         self.hair_source = None                      # "gdb", "game" or "file": never mix two sources
         self.face_source = None
         self.rows = []
+        self.owners = {}                             # face id -> (player name, hair id)
 
         self.gdb_list, self.game_list = QListWidget(), QListWidget()
         self.filter = QLineEdit(placeholderText="filter by player name or id")
         b_gdb = QPushButton("Read kitserver faces")
         b_scan = QPushButton("Scan the game's .img files (a few minutes)")
         b_open = QPushButton("Open a face/hair .bin...")
+        self.game_filter = QLineEdit(placeholderText="filter by player name or entry number")
         self.kind = QComboBox()
         self.kind.addItem("Faces (each with its hair)", "face")
         self.kind.addItem("Hair only", "hair")
         self.source = QTabWidget()
         for title, widgets in (("Kitserver (GDB)", (b_gdb, self.filter, self.gdb_list)),
-                               ("Game files (.img)", (b_scan, self.kind, self.game_list))):
+                               ("Game files (.img)", (b_scan, self.kind, self.game_filter, self.game_list))):
             page = QWidget()
             v = QVBoxLayout(page)
             for w in widgets:
@@ -77,7 +79,7 @@ class FacesTab(QWidget):
             row.addWidget(b)
         right = QVBoxLayout()
         right.addWidget(self.head, 0, Qt.AlignHCenter)
-        right.addWidget(QLabel("Drag to turn. Eyes are drawn plain (the game has them apart)."), 0, Qt.AlignHCenter)
+        right.addWidget(QLabel("Drag to turn. The eyes are a stand-in (the game has them apart)."), 0, Qt.AlignHCenter)
         right.addLayout(row)
         right.addWidget(self.info)
         right.addStretch(1)
@@ -92,6 +94,7 @@ class FacesTab(QWidget):
         b_hair.clicked.connect(lambda: self.save(self.hair, "hair.bin"))
         b_clear.clicked.connect(self.clear)
         self.filter.textChanged.connect(self.apply_filter)
+        self.game_filter.textChanged.connect(self.apply_filter)
         self.kind.currentIndexChanged.connect(lambda _: self.fill_game(self.rows))
         self.gdb_list.currentItemChanged.connect(self.gdb_chosen)
         self.game_list.currentItemChanged.connect(self.game_chosen)
@@ -104,8 +107,9 @@ class FacesTab(QWidget):
     def showEvent(self, e):
         super().showEvent(e)
         folder = self.main.gdb_field.text()
-        if folder != getattr(self, "seen", None):
-            self.seen = folder
+        if (folder, id(self.main.eb)) != getattr(self, "seen", None):
+            self.seen = (folder, id(self.main.eb))
+            self.owners = faces13.player_faces(self.main.eb) if self.main.eb else {}
             self.fill_gdb()
             self.fill_game(faces13.read_index(self.game()) if self.game() else [])
 
@@ -127,19 +131,22 @@ class FacesTab(QWidget):
         self.info.setText("%d players with a face in GDB\\faces\\map.txt." % self.gdb_list.count())
 
     def apply_filter(self):
-        text = self.filter.text().lower()
-        for i in range(self.gdb_list.count()):
-            it = self.gdb_list.item(i)
-            it.setHidden(text not in it.text().lower())
+        for field, box in ((self.filter, self.gdb_list), (self.game_filter, self.game_list)):
+            text = field.text().lower()
+            for i in range(box.count()):
+                it = box.item(i)
+                it.setHidden(text not in it.text().lower())
 
     def fill_game(self, rows):
         self.rows = rows
         self.game_list.clear()
         for img, n, kind, _, _ in rows:
             if kind == self.kind.currentData():
-                it = QListWidgetItem("%s  #%d  %s" % (img, n, kind))
+                owner = self.owners.get(n - faces13.FACE_FIRST + 1) if img == "dt0c.img" and kind == "face" else None
+                it = QListWidgetItem("%s  #%d  %s%s" % (img, n, kind, "  -  " + owner[0] if owner else ""))
                 it.setData(Qt.UserRole, (img, n, kind))
                 self.game_list.addItem(it)
+        self.apply_filter()
 
     def scan(self):
         game = self.game()
@@ -212,8 +219,11 @@ class FacesTab(QWidget):
                 notes.append("Replaced by %s." % path)
             hair = faces13.paired_hair(img, n) if kind == "face" else None
             if hair is not None:
+                owner = self.owners.get(n - faces13.FACE_FIRST + 1)
+                if owner and owner[1]:                     # the hair his EDIT.bin record names
+                    hair = faces13.HAIR_FIRST + owner[1] - 1
                 self.put("hair", self.game_entry(game, img, hair)[0], "game")
-                notes.append("Hair: %s #%d (paired by order)." % (img, hair))
+                notes.append("Hair: %s #%d." % (img, hair))
         except (OSError, ValueError, struct.error) as e:
             self.info.setText(str(e))
             return

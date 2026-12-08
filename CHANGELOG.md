@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.24
+
+- Faces: eyes with iris and pupil.
+- Faces: the game's faces show their player's name (from the open EDIT.bin) and can be searched.
+
 ## 0.0.23
 
 - Faces: the game's faces with a relief texture (4 parts) now open; the eyes are no longer covered.

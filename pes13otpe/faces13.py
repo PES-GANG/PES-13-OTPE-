@@ -68,7 +68,7 @@ def load(data):
 
 FACE_BONES, HAIR_BONES = 29, 3        # seen in kitserver's example face and hair
 INDEX = "OTPE-faces-index.txt"
-# dt0c.img holds 2000 faces (131-2130) and 2000 hairs (4206-6205): taken as pairs in the same order
+# dt0c.img holds 2000 faces (131-2130) and 2000 hairs (4206-6205): face/hair id n of the EDIT.bin is the n-th
 FACE_FIRST, HAIR_FIRST, PAIRS = 131, 4206, 2000
 
 
@@ -140,6 +140,35 @@ def read_index(game):
     return out
 
 
+def _eye(u, v):
+    """A plain brown eye: the eye meshes centre their texture at (-0.5, 0.5); 1 unit of UV is about 4 cm."""
+    r = np.hypot(u + 0.5, v - 0.5)
+    colour = np.empty((len(r), 4), np.uint8)
+    colour[:] = (188, 172, 166, 255)                       # white of the eye
+    colour[r < 0.155] = (46, 30, 22, 255)                  # rim of the iris
+    colour[r < 0.135] = (88, 57, 36, 255)                  # iris
+    colour[r < 0.062] = (14, 10, 9, 255)                   # pupil
+    colour[np.hypot(u + 0.55, v - 0.45) < 0.028] = (225, 225, 225, 255)
+    return colour
+
+
+def player_faces(eb):
+    """{face id: (player name, hair id)} of the players with a face of their own in the EDIT.bin: face id n is
+    dt0c.img entry FACE_FIRST + n - 1. Id 1 is shared by hundreds of players (no face of their own)."""
+    out = {}
+    for pid in range(1, 70000):
+        try:
+            a = eb.padr(pid)
+            name = eb.player_name(pid)
+        except Exception:                                  # an id the EDIT.bin does not have
+            continue
+        hair, face = struct.unpack_from("<HH", eb.data, a + 168)
+        if name and face >> 11 == 0 and 1 < face <= PAIRS:
+            h = hair & 0x7FF
+            out.setdefault(face, (name, h if hair >> 11 == 0 and 0 < h <= PAIRS else None))
+    return out
+
+
 def render(parts, yaw=0.0, size=420, background=(60, 64, 72)):
     """parts = [(meshes, texture)] (face, hair) -> RGB picture seen from `yaw` degrees."""
     img = np.empty((size, size, 3), np.uint8)
@@ -152,7 +181,7 @@ def render(parts, yaw=0.0, size=420, background=(60, 64, 72)):
         t = np.asarray(texture)
         th, tw = t.shape[:2]
         for pos, uv, tri in meshes:
-            eyes = uv[:, 0].max() < 0                # the eyes use the game's shared eye texture
+            eyes = uv[:, 0].max() < 0                # the eyes use the game's shared eye texture: drawn here
             p = pos @ rot.T
             x = size / 2 + p[:, 0] * scale
             y = size / 2 - (p[:, 1] - 0.035) * scale
@@ -173,12 +202,11 @@ def render(parts, yaw=0.0, size=420, background=(60, 64, 72)):
                 m = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4) & (zz > zb)
                 if not m.any():
                     continue
+                u = w0[m] * uv[tr[0], 0] + w1[m] * uv[tr[1], 0] + w2[m] * uv[tr[2], 0]
+                v = w0[m] * uv[tr[0], 1] + w1[m] * uv[tr[1], 1] + w2[m] * uv[tr[2], 1]
                 if eyes:
-                    colour = np.empty((int(m.sum()), 4), np.uint8)
-                    colour[:] = (70, 52, 44, 255)
+                    colour = _eye(u, v)
                 else:
-                    u = w0[m] * uv[tr[0], 0] + w1[m] * uv[tr[1], 0] + w2[m] * uv[tr[2], 0]
-                    v = w0[m] * uv[tr[0], 1] + w1[m] * uv[tr[1], 1] + w2[m] * uv[tr[2], 1]
                     colour = t[(v * th).astype(int) % th, (u * tw).astype(int) % tw]
                 keep = colour[:, 3] > 100
                 rows, cols = np.nonzero(m)
