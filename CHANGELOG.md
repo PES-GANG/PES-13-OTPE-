@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.34
+
+- **New Daily Updater tab** (ported from [PES-GANG/pes6-daily-updater](https://github.com/PES-GANG/pes6-daily-updater) for PES 2013 `EDIT.bin` and Copa Libertadores databases):
+  - **Live FotMob squads & lineups**: auto-matches PES 2013 clubs to FotMob (or link any club manually by FotMob URL/ID), fetches real-world squads, shirt numbers, ages, heights, nationalities, positions, ratings, captains, formations, and recent Starting XIs with a 12-hour local cache.
+  - **AI Import fallback**: copy a ready-to-paste prompt for ChatGPT/Gemini/Claude (`Copy AI Prompt`) and import the JSON answer (`Import AI JSON...`, handling ` ```json ` fences and Spanish position codes) for smaller leagues.
+  - **Dry-run preview & safe apply**: preview every kept player, transfer in, newly created player (using free-agent slots without touching national teams or other clubs), released player, formation, and Starting XI before applying to `EDIT.bin` (which writes only on Save with automatic `.bak` backup).
+
 ## 0.0.33
 
 - **Face Maker: in-game mouth & eyelid pivot protection** — locks `KTMDL` vertices near rigged eye corners and lip seal during 3D shape fitting so PES 2013 in-game facial animations never pinch or pucker the mouth.

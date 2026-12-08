@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QTabWidget, QVBoxLayout, QWidget)
 
 from . import __version__, afs, assets, gamefiles, editbin as E, fl, flkits, kit13, league, libertadores, pesleague, steal, teamio
+from .daily_tab import DailyTab
 from .faces_tab import FacesTab
 from .kits_tab import KitsTab
 from .league_dialog import LeagueDialog, load_logo
@@ -99,6 +100,7 @@ class Main(QMainWindow):
         tabs.addTab(self.squads_tab(), "Stealer")
         tabs.addTab(self.kits_tab(), "Kits")
         tabs.addTab(FacesTab(self), "Faces")
+        tabs.addTab(DailyTab(self), "Daily Updater")
 
         w = QWidget()
         v = QVBoxLayout(w)

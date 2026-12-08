@@ -1,0 +1,456 @@
+"""PES 2013 Daily Updater engine: plans and applies live FotMob / AI squads, transfers,
+shirt numbers, formations, starting XIs, captains, and new players to EDIT.bin / Libertadores."""
+
+from dataclasses import dataclass, field
+import re
+import struct
+
+from . import editbin as E, steal
+
+# Canonical 13 positions -> PES 2013 registered position index (editbin.POS 0..13)
+POS_TO_REG = {
+    "GK": 0, "CB": 2, "LB": 3, "RB": 4, "CDM": 5, "CM": 6,
+    "LM": 7, "RM": 8, "CAM": 9, "LW": 10, "RW": 11, "SS": 12, "ST": 13,
+}
+
+# PES 2013 formation role codes (doc 03): 0=GK, 3=CB, 8=LB, 9=RB, 14=DMF, 17=CMF, 19=LMF, 21=RMF, 22=AMF, 29=LWF, 30=RWF, 35=SS, 38=CF
+ROLE_NAME = {
+    0: "GK", 3: "CB", 8: "LB", 9: "RB", 14: "DMF", 17: "CMF",
+    19: "LMF", 21: "RMF", 22: "AMF", 29: "LWF", 30: "RWF", 35: "SS", 38: "CF",
+}
+
+FORMATIONS = {
+    "4-2-3-1": [0, 9, 3, 3, 8, 14, 14, 21, 22, 19, 38],
+    "4-3-3":   [0, 9, 3, 3, 8, 14, 17, 17, 30, 38, 29],
+    "4-4-2":   [0, 9, 3, 3, 8, 21, 17, 17, 19, 38, 38],
+    "4-1-4-1": [0, 9, 3, 3, 8, 14, 21, 17, 17, 19, 38],
+    "4-3-1-2": [0, 9, 3, 3, 8, 14, 17, 17, 22, 38, 38],
+    "4-4-1-1": [0, 9, 3, 3, 8, 21, 17, 17, 19, 35, 38],
+    "4-1-2-1-2": [0, 9, 3, 3, 8, 14, 21, 19, 22, 38, 38],
+    "3-5-2":   [0, 3, 3, 3, 21, 14, 17, 17, 19, 38, 38],
+    "3-4-3":   [0, 3, 3, 3, 21, 17, 17, 19, 30, 38, 29],
+    "3-4-2-1": [0, 3, 3, 3, 21, 17, 17, 19, 22, 22, 38],
+    "3-4-1-2": [0, 3, 3, 3, 21, 17, 17, 19, 22, 38, 38],
+    "5-3-2":   [0, 9, 3, 3, 3, 8, 17, 14, 17, 38, 38],
+    "5-4-1":   [0, 9, 3, 3, 3, 8, 21, 17, 17, 19, 38],
+}
+
+# Which canonical positions fit each PES 2013 role best
+ROLE_COMPAT = {
+    0:  ("GK",),
+    3:  ("CB", "CDM", "LB", "RB"),
+    8:  ("LB", "LM", "CB", "RB"),
+    9:  ("RB", "RM", "CB", "LB"),
+    14: ("CDM", "CM", "CB", "CAM"),
+    17: ("CM", "CDM", "CAM", "LM", "RM"),
+    19: ("LM", "LW", "LB", "CM", "CAM"),
+    21: ("RM", "RW", "RB", "CM", "CAM"),
+    22: ("CAM", "CM", "SS", "LW", "RW"),
+    29: ("LW", "LM", "SS", "ST", "RW"),
+    30: ("RW", "RM", "SS", "ST", "LW"),
+    35: ("SS", "ST", "CAM", "LW", "RW"),
+    38: ("ST", "SS", "LW", "RW", "CAM"),
+}
+
+
+def _tokens(name):
+    return [t for t in re.split(r"[^a-z0-9]+", steal.norm(name)) if t]
+
+
+def match_name_in_pool(name, pool):
+    """Match `name` against [(pid, player_name)] using exact folded -> initial+surname -> unique surname."""
+    target = steal.norm(name)
+    if not target:
+        return None
+    for pid, pn in pool:
+        if steal.norm(pn) == target:
+            return pid
+    toks = _tokens(name)
+    if not toks:
+        return None
+    first, last = toks[0], toks[-1]
+    init = first[0]
+    same_last = [(pid, pn) for pid, pn in pool if _tokens(pn) and _tokens(pn)[-1] == last]
+    if len(toks) > 1:
+        with_init = [(pid, pn) for pid, pn in same_last if _tokens(pn)[0][0] == init]
+        if len(with_init) == 1:
+            return with_init[0][0]
+    if len(same_last) == 1 and len(last) >= 4:
+        return same_last[0][0]
+    # Compound Spanish surnames: "S. Perez" vs "Sebastián Pérez Kirby"
+    surnames = [t for t in toks if len(t) >= 4]
+    initials = [t[0] for t in toks if len(t) >= 1]
+    if not same_last and surnames and initials:
+        hits = []
+        for pid, pn in pool:
+            mt = _tokens(pn)
+            if mt and any(s in mt for s in surnames) and mt[0][0] in initials:
+                hits.append(pid)
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
+def _nation_map(eb):
+    """Learn {normalized country name: nationality id} from EDIT.bin national teams (ids 1..99)."""
+    out = {}
+    if eb is None:
+        return out
+    for t in eb.squad_teams():
+        if not t.national():
+            continue
+        counts = {}
+        for pid, _ in eb.squad(t):
+            if pid:
+                try:
+                    n = eb.get(pid, "nationality")
+                    counts[n] = counts.get(n, 0) + 1
+                except Exception:
+                    pass
+        if counts:
+            nat_id = max(counts, key=counts.get)
+            for nm in t.names:
+                k = steal.norm(nm)
+                if k:
+                    out.setdefault(k, nat_id)
+    # Common aliases (FotMob uses English names)
+    aliases = {
+        "usa": "united states", "united states": "usa",
+        "korea republic": "south korea", "south korea": "korea republic",
+        "bosnia and herzegovina": "bosnia-herzegovina",
+        "czechia": "czech republic", "cote d'ivoire": "ivory coast",
+    }
+    for a, b in aliases.items():
+        if b in out and a not in out:
+            out[a] = out[b]
+    return out
+
+
+def _estimate_ovr(member, club_avg=70):
+    """Estimate realistic PES 2013 overall (58..86) from FotMob rating, transfer value, or club average."""
+    if member.rating and 4.0 <= member.rating <= 9.5:
+        return int(max(58, min(87, round(52 + (member.rating - 5.5) * 11.5))))
+    if member.transfer_value and member.transfer_value > 0:
+        import math
+        v = math.log10(max(member.transfer_value, 50_000))
+        # 100k -> ~63, 1M -> ~70, 10M -> ~77, 50M -> ~83
+        return int(max(60, min(86, round(63 + (v - 5.0) * 7.0))))
+    return int(max(60, min(82, club_avg)))
+
+
+def _build_abilities(pos, ovr):
+    """Generate 26 PES 2013 abilities (doc 02) scaled around `ovr` for position `pos`."""
+    base = max(55, min(88, int(ovr)))
+    a = [base] * 26
+    # Special awareness fields (indices 5=DEF awareness, 16=Tactical, 23=ATK awareness: values 1..3)
+    a[5] = 2
+    a[16] = 0
+    a[23] = 2
+
+    def bump(idxs, delta):
+        for i in idxs:
+            a[i] = max(40, min(95, a[i] + delta))
+
+    if pos == "GK":
+        bump([25, 19, 6, 2], +7)          # GK skills, Jump, Responsiveness, Balance
+        bump([0, 8, 9, 14, 15, 18], -16)  # Attack, Dribble, Shot
+        a[5], a[23] = 3, 1
+    elif pos == "CB":
+        bump([1, 2, 19, 18, 24], +6)      # Defence, Balance, Jump, Header, Mentality
+        bump([0, 8, 14, 17], -10)
+        bump([25], -22)
+        a[5], a[23] = 3, 1
+    elif pos in ("LB", "RB"):
+        bump([3, 4, 7, 1, 12], +5)        # Stamina, Speed, Agility, Defence, Long pass
+        bump([25], -22)
+        a[5], a[23] = 2, 2
+    elif pos == "CDM":
+        bump([1, 3, 10, 12, 20, 24], +5)  # Defence, Stamina, Passing, Teamwork, Mentality
+        bump([25], -22)
+        a[5], a[23] = 3, 1
+    elif pos == "CM":
+        bump([3, 10, 11, 12, 20, 21], +4) # Stamina, Short/Long pass, Teamwork, Technique
+        bump([25], -22)
+    elif pos in ("CAM", "LM", "RM", "LW", "RW"):
+        bump([4, 7, 8, 9, 21, 17], +6)    # Speed, Agility, Dribble, Technique, Swerve
+        bump([1], -10)
+        bump([25], -22)
+        a[5], a[23] = 1, 3
+    else:  # ST, SS
+        bump([0, 14, 15, 6, 18, 7], +6)   # Attack, Shot acc/pow, Responsiveness, Header, Agility
+        bump([1], -14)
+        bump([25], -22)
+        a[5], a[23] = 1, 3
+    return a
+
+
+@dataclass
+class PlannedSlot:
+    slot: int               # 0..31
+    role: str               # "GK", "CB", ..., or "Sub"
+    member: object          # LivePlayer
+    shirt: int
+    match_pid: int          # >= 0 if existing EDIT.bin player, -1 if new record needed
+    match_name: str
+    from_club: str          # previous club name if transferred in
+    new_pid: int = 0        # allocated free-agent pid if match_pid < 0
+    action: str = ""        # "Keep", "Transfer in", "New player"
+
+
+@dataclass
+class ClubUpdatePlan:
+    team: object
+    src: object
+    live: object            # LiveSquad
+    roles: list             # 11 PES 2013 role codes
+    slots: list = field(default_factory=list)       # [PlannedSlot]
+    released: list = field(default_factory=list)    # [(pid, name)]
+    captain_slot: int = 0
+    update_bio: bool = True
+    update_stats: bool = False
+    update_formation: bool = True
+    release_missing: bool = False
+
+
+def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_formation=True,
+              release_missing=False, reserved=None):
+    """Build a dry-run ClubUpdatePlan for `team` from `live` (LiveSquad) without modifying `src`."""
+    reserved = set(reserved or ())
+    cur_sq = [(p, n) for p, n in src.squad(team) if p]
+    cur_pool = [(p, src.player_name(p)) for p, _ in cur_sq]
+    cur_ids = {p for p, _ in cur_sq}
+
+    # Global pool (all named players in src)
+    ref_map = src.referenced()
+    global_pool = [(pid, src.player_name(pid)) for pid in src.pidx if src.player_name(pid)]
+
+    # Free-agent pool (unreferenced players, weakest first) for creating missing players
+    free_pool = []
+    for pid in src.pidx:
+        if pid not in ref_map and pid not in reserved:
+            free_pool.append((src.overall(pid), pid))
+    free_pool.sort()
+    free_iter = [pid for _, pid in free_pool]
+
+    # Choose formation roles
+    roles = list(FORMATIONS.get(live.formation, src.roles(team))) if update_formation else list(src.roles(team))
+    if len(roles) != 11:
+        roles = list(FORMATIONS["4-2-3-1"])
+
+    # Order members: real Starting XI first (up to 11), then remaining squad members (up to 32)
+    ordered = []
+    used_m = set()
+
+    # Place real Starting XI into slots 0..10
+    xi_members = []
+    for xi_name, _ in live.starting_xi[:11]:
+        m_pool = [(idx, m.name) for idx, m in enumerate(live.members) if idx not in used_m]
+        hit = match_name_in_pool(xi_name, m_pool)
+        if hit is not None:
+            used_m.add(hit)
+            xi_members.append(live.members[hit])
+
+    # Assign XI members to the 11 formation roles (GK in slot 0)
+    starters = [None] * 11
+    pool_xi = list(xi_members)
+    # Fill remaining XI spots if FotMob/AI had fewer than 11 starters
+    if len(pool_xi) < 11:
+        rem = [m for idx, m in enumerate(live.members) if idx not in used_m]
+        # Prefer players with ratings / shirt numbers
+        rem.sort(key=lambda m: (m.rating > 0, m.shirt > 0, m.transfer_value), reverse=True)
+        for m in rem:
+            if len(pool_xi) >= 11:
+                break
+            idx = live.members.index(m)
+            used_m.add(idx)
+            pool_xi.append(m)
+
+    # Greedy best-fit assignment of the 11 starters to the 11 formation roles
+    for slot_i, rc in enumerate(roles):
+        compat = ROLE_COMPAT.get(rc, ("CM",))
+        best_j, best_score = None, 99
+        for j, m in enumerate(pool_xi):
+            if m is None:
+                continue
+            if m.position in compat:
+                sc = compat.index(m.position)
+            elif any(ep in compat for ep in m.extra_positions):
+                sc = 4
+            elif rc == 0 and m.position != "GK":
+                sc = 50
+            elif rc != 0 and m.position == "GK":
+                sc = 50
+            else:
+                sc = 10
+            if sc < best_score:
+                best_j, best_score = j, sc
+        if best_j is not None:
+            starters[slot_i] = pool_xi[best_j]
+            pool_xi[best_j] = None
+
+    for m in starters:
+        if m is not None:
+            ordered.append(m)
+    for idx, m in enumerate(live.members):
+        if idx not in used_m and len(ordered) < E.SLOTS:
+            ordered.append(m)
+
+    # Match each ordered LivePlayer to current squad -> global EDIT.bin -> free agent slot
+    claimed = set(reserved)
+    used_shirts = set()
+    slots = []
+    for slot_i, m in enumerate(ordered[:E.SLOTS]):
+        # Match in current squad first
+        pid = match_name_in_pool(m.name, [(p, n) for p, n in cur_pool if p not in claimed])
+        from_club = ""
+        if pid is not None:
+            action = "Keep"
+            match_name = src.player_name(pid)
+            new_pid = 0
+        else:
+            pid = match_name_in_pool(m.name, [(p, n) for p, n in global_pool if p not in claimed])
+            if pid is not None:
+                prev_clubs = [t.name() for t in ref_map.get(pid, []) if not t.national() and t.id != team.id]
+                from_club = prev_clubs[0] if prev_clubs else "Free Agent"
+                action = "Transfer in"
+                match_name = src.player_name(pid)
+                new_pid = 0
+            else:
+                pid = -1
+                match_name = ""
+                new_pid = free_iter.pop(0) if free_iter else 0
+                action = "New player" if new_pid else "No free slot"
+
+        if pid >= 0:
+            claimed.add(pid)
+        elif new_pid:
+            claimed.add(new_pid)
+
+        # Shirt number (preserve real number, avoid duplicates)
+        sh = m.shirt
+        if not sh and pid in cur_ids:
+            sh = next((n for p, n in cur_sq if p == pid and 1 <= n <= 99), 0)
+        if not (1 <= sh <= 99) or sh in used_shirts:
+            for cand in range(1, 100):
+                if cand not in used_shirts:
+                    sh = cand
+                    break
+        used_shirts.add(sh)
+
+        role_lbl = ROLE_NAME.get(roles[slot_i], "?") if slot_i < 11 else "Sub"
+        slots.append(PlannedSlot(
+            slot=slot_i, role=role_lbl, member=m, shirt=sh,
+            match_pid=pid, match_name=match_name, from_club=from_club,
+            new_pid=new_pid, action=action,
+        ))
+
+    # Players currently in the club who are NOT in the live squad
+    released = []
+    if not (release_missing and live.squad_complete):
+        # Keep remaining existing squad players on the bench if room remains
+        for p, n in cur_sq:
+            if p not in claimed and len(slots) < E.SLOTS:
+                sh = n if (1 <= n <= 99 and n not in used_shirts) else next(c for c in range(1, 100) if c not in used_shirts)
+                used_shirts.add(sh)
+                slots.append(PlannedSlot(
+                    slot=len(slots), role="Sub", member=None, shirt=sh,
+                    match_pid=p, match_name=src.player_name(p), from_club="",
+                    new_pid=0, action="Retained",
+                ))
+                claimed.add(p)
+    for p, _ in cur_sq:
+        if p not in claimed:
+            released.append((p, src.player_name(p)))
+
+    # Captain slot
+    cap_slot = 0
+    if live.captain:
+        hit = match_name_in_pool(live.captain, [(s.slot, s.member.name) for s in slots[:11] if s.member])
+        if hit is not None:
+            cap_slot = hit
+
+    return ClubUpdatePlan(
+        team=team, src=src, live=live, roles=roles, slots=slots, released=released,
+        captain_slot=cap_slot, update_bio=update_bio, update_stats=update_stats,
+        update_formation=update_formation, release_missing=release_missing,
+    )
+
+
+def _shirt_name(name):
+    toks = _tokens(name)
+    s = (toks[-1] if toks else name).upper()
+    return s[:15]
+
+
+def apply_club(plan, eb_for_nations=None):
+    """Apply a ClubUpdatePlan to `plan.src` (EDIT.bin or Libertadores) in memory. Returns summary string."""
+    src, team = plan.src, plan.team
+    nations = _nation_map(eb_for_nations or src)
+    cur_ovrs = [src.overall(p) for p, _ in src.squad(team) if p]
+    club_avg = sum(cur_ovrs) // len(cur_ovrs) if cur_ovrs else 70
+
+    squad_entries = []
+    n_kept = n_xfer = n_new = 0
+    for s in plan.slots:
+        pid = s.match_pid if s.match_pid >= 0 else s.new_pid
+        if not pid:
+            continue
+        m = s.member
+        if s.action == "Transfer in":
+            for old_t in src.squads_of(pid):
+                if not old_t.national() and old_t.id != team.id:
+                    src.remove_from(old_t, pid)
+            n_xfer += 1
+        elif s.action == "New player":
+            n_new += 1
+        else:
+            n_kept += 1
+
+        if m is not None and (s.action == "New player" or plan.update_bio or plan.update_stats):
+            if s.action == "New player":
+                src.set_player_name(pid, m.name)
+                src.set_shirt_name(pid, _shirt_name(m.name))
+            if s.action == "New player" or plan.update_bio:
+                if 15 <= m.age <= 46:
+                    src.set(pid, "age", m.age - 15)
+                if 148 <= m.height_cm <= 215:
+                    src.set(pid, "height", m.height_cm - 148)
+                if m.nationality:
+                    nid = nations.get(steal.norm(m.nationality))
+                    if nid:
+                        src.set(pid, "nationality", nid)
+                if m.foot:
+                    f = m.foot.lower()
+                    if f.startswith("l"):
+                        src.set(pid, "foot", 1)
+                    elif f.startswith("r"):
+                        src.set(pid, "foot", 0)
+            if s.action == "New player" or plan.update_stats:
+                reg = POS_TO_REG.get(m.position, 6)
+                src.set(pid, "reg_pos", reg)
+                # Set playable positions
+                play = {reg} | {POS_TO_REG[ep] for ep in m.extra_positions if ep in POS_TO_REG}
+                for k in range(len(E.POS)):
+                    src.set_flag(pid, E.POS_BYTE[k], 7, k in play)
+                ovr = _estimate_ovr(m, club_avg)
+                for k, val in enumerate(_build_abilities(m.position, ovr)):
+                    src.set_ability(pid, k, val)
+
+        squad_entries.append((pid, s.shirt))
+
+    src.set_squad(team, squad_entries)
+
+    # Update formation roles & captain
+    if plan.update_formation and team.t_idx is not None and len(plan.roles) == 11:
+        if hasattr(src, "tadr"):
+            a = src.tadr(team) + E.FORM_OFF + 24
+            src.data[a:a + 11] = bytes(r & 0xFF for r in plan.roles)
+        tk = list(src.takers(team))
+        if len(tk) >= 7:
+            tk[6] = plan.captain_slot
+            src.set_takers(team, tk)
+
+    return "%s (%s): %d kept, %d transfers in, %d new, %d released%s." % (
+        team.name(), plan.live.source, n_kept, n_xfer, n_new, len(plan.released),
+        (", formation %s" % plan.live.formation) if plan.live.formation else "",
+    )

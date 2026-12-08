@@ -581,6 +581,36 @@ def faces_and_facemaker_test():
               "gdb13.set_face keeps backup and comments out previous line")
 
 
+def daily_updater_test():
+    from pes13otpe import daily_sources as ds, daily_updater as du
+
+    # 1. FotMob URL/ID parsing + position normalization (English & Spanish)
+    check(ds.parse_fotmob_id("https://www.fotmob.com/teams/6455/overview/palestino") == 6455, "FotMob URL parsed")
+    check(ds.parse_fotmob_id("6455") == 6455, "FotMob numeric ID parsed")
+    check(ds.norm_pos("POR") == "GK" and ds.norm_pos("DFC") == "CB" and ds.norm_pos("MCD") == "CDM", "Spanish positions normalized")
+
+    # 2. AI prompt + lenient JSON response parsing (with ```json fences and Spanish positions)
+    prompt = ds.build_ai_prompt([("-1:101", "CD Palestino", [("Sebastián Pérez", "GK")])])
+    check("CD Palestino" in prompt and "pes13-ai-import/1" in prompt, "AI prompt built")
+    sample_ai = 'Here is the squad:\n```json\n{"format":"pes13-ai-import/1","clubs":[{"team_id":"-1:101","club":"CD Palestino","squad_complete":true,"formation":"4-2-3-1","captain":"S. Perez","starting_xi":["S. Perez","P2","P3","P4","P5","P6","P7","P8","P9","P10","P11"],"players":[{"name":"S. Perez","position":"POR","shirt":"25","age":34,"height_cm":184,"nationality":"Chile","foot":"Right"},' + ",".join(
+        '{"name":"P%d","position":"%s","shirt":%d,"age":24}' % (i, pos, i)
+        for i, pos in [(2, "LD"), (3, "DFC"), (4, "DFC"), (5, "LI"), (6, "MCD"), (7, "MC"), (8, "ED"), (9, "MCO"), (10, "EI"), (11, "DC"), (12, "MC")]
+    ) + ']}]}\n```'
+    parsed = ds.parse_ai_response(sample_ai)
+    check(len(parsed) == 1 and len(parsed[0][2].members) == 12 and parsed[0][2].formation == "4-2-3-1", "AI JSON parsed leniently")
+
+    # 3. Plan + apply on synthetic EDIT.bin (transfers, new players, formation, captain, shirt numbers)
+    eb = build_edit()
+    team = eb.teams[101]
+    live = parsed[0][2]
+    pl = du.plan_club(eb, team, live, update_bio=True, update_stats=True, update_formation=True, release_missing=True)
+    check(len(pl.slots) == 12 and pl.roles == du.FORMATIONS["4-2-3-1"], "Daily Updater plan built with 4-2-3-1 roles")
+    summary = du.apply_club(pl, eb_for_nations=eb)
+    check("4-2-3-1" in summary and eb.roles(team) == du.FORMATIONS["4-2-3-1"], "Daily Updater applied formation & squad")
+    sq_pids = [p for p, _ in eb.squad(team) if p]
+    check(len(sq_pids) == 12 and eb.takers(team)[6] == pl.captain_slot, "Daily Updater wrote 12 players and captain")
+
+
 if __name__ == "__main__":
     crypt_tests()
     eb = build_edit()
@@ -600,4 +630,5 @@ if __name__ == "__main__":
     league_test()
     pesleague_test()
     faces_and_facemaker_test()
+    daily_updater_test()
     print("ALL OK")

@@ -21,7 +21,8 @@ PES 13: OTPE = PES 6 Stealer + PES 6: OTPE, for PES 2013 PC. Python 3, PySide6, 
 | `pes13otpe/blender_studio.py`, `blender_addon.py` | Blender launcher and the script run inside Blender (3D kit on the `kit13` layout; sleeve and sock orientation are assumed). |
 | `pes13otpe/gdb13.py` | Kitserver 13 `GDB/faces/map.txt` (read, comment out, install/update by player id). |
 | `pes13otpe/faces13.py`, `faces_tab.py` | PES 2013 face/hair `.bin` (`KTMDL` + `WE00` DDS) reader, 3D preview, full naming across `EDIT.bin` + `dt0f`/`dt04`, and Faces tab. |
-| `pes13otpe/facemaker13.py`, `facemaker_dialog.py` | Photo-to-PES-2013 Face Generator (adapted from AKralani/pes-2021-ai-face-generator): 3D projection UV baker, skin-tone & softness blending, DXT1 DDS encoder, `WESYS` repacker, and GDB installer. |
+| `pes13otpe/facemaker13.py`, `facemaker_dialog.py` | Photo-to-PES-2013 Face Generator (adapted from AKralani/pes-2021-ai-face-generator): 19-pt wireframe mask, 3D projection UV baker, YCbCr skin matching, 3D sculpt, DXT1 DDS encoder, `WESYS` repacker, and GDB installer. |
+| `pes13otpe/daily_sources.py`, `daily_updater.py`, `daily_tab.py` | Daily Updater tab (ported from PES-GANG/pes6-daily-updater): FotMob live squad/lineup scraper, AI JSON prompt/import, dry-run preview, and PES 2013 `EDIT.bin`/Libertadores squad, formation, XI, shirt number & captain updater. |
 | `pes13otpe/fl.py`, `fledit.py`, `cpk.py`, `ftex.py`, `flkits.py` | Football Life readers, copied from PES 6 Stealer (`flkits.py` = its `kits.py` without the PES 6 parts). Keep them in sync with the Stealer. |
 | `pes13otpe/gui.py` | Window: Squads tab, Kits tab, Faces tab (roadmap). |
 | `tools/selftest.py` | Tests without game files (crypt vs reference, synthetic EDIT.bin, full steal, save/load). |
