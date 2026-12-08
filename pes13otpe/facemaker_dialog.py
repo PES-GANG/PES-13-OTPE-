@@ -8,41 +8,46 @@ import struct
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QPushButton, QSlider, QTabWidget, QVBoxLayout, QWidget)
 
 from . import afs, faces13, facemaker13, gamefiles, gdb13, steal
 
 
-SHORT_LABELS = ("R Eye", "L Eye", "Nose", "M.R", "M.L", "Forehead", "Chin")
+# 19-point mask dot colours: eyes (0..3), brows (4..7), nose (8..10), mouth (11..14), contour (15..18)
 DOT_COLOURS = (
-    QColor(60, 210, 255), QColor(60, 210, 255),
-    QColor(255, 220, 60),
-    QColor(255, 110, 120), QColor(255, 110, 120),
-    QColor(130, 240, 130), QColor(130, 240, 130),
+    QColor(60, 210, 255), QColor(60, 210, 255), QColor(60, 210, 255), QColor(60, 210, 255),
+    QColor(150, 235, 190), QColor(150, 235, 190), QColor(150, 235, 190), QColor(150, 235, 190),
+    QColor(255, 220, 60), QColor(255, 220, 60), QColor(255, 220, 60),
+    QColor(255, 110, 120), QColor(255, 110, 120), QColor(255, 110, 120), QColor(255, 110, 120),
+    QColor(120, 245, 120), QColor(120, 245, 120), QColor(120, 245, 120), QColor(120, 245, 120),
 )
 
 
 class LandmarkCanvas(QLabel):
-    """Displays the portrait photo with smooth zoom (mouse wheel), pan (drag empty space), and 7 draggable dots."""
+    """Displays the portrait photo with smooth zoom/pan and a 19-point draggable wireframe face mask."""
     changed = Signal()
 
     def __init__(self):
         super().__init__("Load a frontal portrait photo\n(JPG / PNG / WebP)")
         self.setFixedSize(330, 390)
         self.setAlignment(Qt.AlignCenter)
+        self.setMouseTracking(True)
         self.setStyleSheet("background: #282c34; color: #bbb; border: 1px solid #444;")
         self.pil = None
         self.full_pixmap = None
         self.base_scale = 1.0
         self.zoom = 1.0
-        self.pan_x = 0.0            # widget-space offset of photo (0, 0)
+        self.pan_x = 0.0
         self.pan_y = 0.0
-        self.points = None          # (7, 2) in photo pixel coordinates
+        self.points = None          # (19, 2) in photo pixel coordinates
         self.drag_idx = None
+        self.hover_idx = None
         self.panning = None
+        self.move_mask_mode = False
+        self.mask_drag = None       # (start_photo_x, start_photo_y, points_copy)
 
     def set_photo(self, pil_img, points):
         self.pil = pil_img.convert("RGB")
@@ -57,6 +62,17 @@ class LandmarkCanvas(QLabel):
     def scale(self):
         return self.base_scale * self.zoom
 
+    def scale_mask(self, factor):
+        """Scale all 19 mask points together around their centroid."""
+        if self.pil is None or self.points is None:
+            return
+        c = self.points.mean(axis=0, keepdims=True)
+        self.points = c + (self.points - c) * float(factor)
+        self.points[:, 0] = np.clip(self.points[:, 0], 1, self.pil.width - 2)
+        self.points[:, 1] = np.clip(self.points[:, 1], 1, self.pil.height - 2)
+        self.update()
+        self.changed.emit()
+
     def reset_zoom(self):
         if self.pil is None:
             return
@@ -68,16 +84,15 @@ class LandmarkCanvas(QLabel):
         self.update()
 
     def zoom_to_face(self):
-        """Zoom and centre onto the 7 landmarks so wide/waist-up portraits are easy to align."""
+        """Zoom and centre onto the 19-point face mask so wide/waist-up portraits are easy to align."""
         if self.pil is None or self.points is None:
             return
         pmin = self.points.min(axis=0)
         pmax = self.points.max(axis=0)
         fw = max(float(pmax[0] - pmin[0]), 20.0)
         fh = max(float(pmax[1] - pmin[1]), 24.0)
-        # Fit face box to ~55% of canvas so forehead/hair/chin have comfortable margin
-        target_scale = min((self.width() * 0.52) / fw, (self.height() * 0.55) / fh)
-        self.zoom = float(np.clip(target_scale / max(self.base_scale, 1e-6), 1.0, 8.0))
+        target_scale = min((self.width() * 0.58) / fw, (self.height() * 0.60) / fh)
+        self.zoom = float(np.clip(target_scale / max(self.base_scale, 1e-6), 1.0, 10.0))
         cx, cy = 0.5 * (pmin[0] + pmax[0]), 0.5 * (pmin[1] + pmax[1])
         self.pan_x = self.width() * 0.5 - cx * self.scale
         self.pan_y = self.height() * 0.5 - cy * self.scale
@@ -98,23 +113,48 @@ class LandmarkCanvas(QLabel):
         if self.full_pixmap is None or self.points is None:
             return
         p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         dest = QRectF(self.pan_x, self.pan_y, self.pil.width * self.scale, self.pil.height * self.scale)
         p.drawPixmap(dest, self.full_pixmap, QRectF(0, 0, self.pil.width, self.pil.height))
-        for i, pt in enumerate(self.points):
-            wx, wy = self._to_widget(pt)
-            c = DOT_COLOURS[i]
-            p.setPen(QPen(Qt.black, 2))
+
+        wpts = [QPointF(*self._to_widget(pt)) for pt in self.points]
+        # Translucent contour polygon fill
+        if len(wpts) >= 19:
+            poly = QPolygonF([wpts[i] for i in facemaker13.CONTOUR_INDICES])
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(80, 220, 255, 28))
+            p.drawPolygon(poly)
+            # Wireframe guide lines
+            p.setPen(QPen(QColor(255, 255, 255, 150), 1.25))
+            for a, b in facemaker13.MASK_EDGES:
+                p.drawLine(wpts[a], wpts[b])
+
+        # Control dots
+        for i, wp in enumerate(wpts):
+            c = DOT_COLOURS[i % len(DOT_COLOURS)]
+            r = 5.5 if (i == self.hover_idx or i == self.drag_idx) else 3.8
+            p.setPen(QPen(Qt.black, 1.5))
             p.setBrush(c)
-            p.drawEllipse(int(wx) - 5, int(wy) - 5, 10, 10)
-            p.setPen(QPen(Qt.black, 1))
-            p.drawText(int(wx) + 8, int(wy) + 4, SHORT_LABELS[i])
-            p.setPen(QPen(c, 1))
-            p.drawText(int(wx) + 7, int(wy) + 3, SHORT_LABELS[i])
+            p.drawEllipse(wp, r, r)
+
+        # Clean hover/drag label badge at top-left (no clutter on top of the face)
+        active = self.drag_idx if self.drag_idx is not None else self.hover_idx
+        if active is not None and active < len(facemaker13.LANDMARK_NAMES):
+            label = facemaker13.LANDMARK_NAMES[active]
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 175))
+            p.drawRoundedRect(6, 6, 128, 22, 4, 4)
+            p.setPen(DOT_COLOURS[active % len(DOT_COLOURS)])
+            p.drawText(12, 21, label)
         p.end()
 
     def wheelEvent(self, e):
         if self.pil is None:
+            return
+        if e.modifiers() & Qt.ShiftModifier:
+            step = 1.06 if e.angleDelta().y() > 0 else 1.0 / 1.06
+            self.scale_mask(step)
             return
         mx, my = e.position().x(), e.position().y()
         px, py = (mx - self.pan_x) / max(self.scale, 1e-6), (my - self.pan_y) / max(self.scale, 1e-6)
@@ -135,7 +175,11 @@ class LandmarkCanvas(QLabel):
             return
         mx, my = e.position().x(), e.position().y()
         if e.button() == Qt.LeftButton:
-            best, dist = None, 16.0
+            if self.move_mask_mode or (e.modifiers() & Qt.ShiftModifier):
+                px, py = self._to_photo(mx, my)
+                self.mask_drag = (px, py, self.points.copy())
+                return
+            best, dist = None, 13.0
             for i, pt in enumerate(self.points):
                 wx, wy = self._to_widget(pt)
                 d = ((mx - wx) ** 2 + (my - wy) ** 2) ** 0.5
@@ -143,21 +187,45 @@ class LandmarkCanvas(QLabel):
                     best, dist = i, d
             if best is not None:
                 self.drag_idx = best
+                self.update()
                 return
         self.panning = (mx, my, self.pan_x, self.pan_y)
 
     def mouseMoveEvent(self, e):
         mx, my = e.position().x(), e.position().y()
+        if self.mask_drag is not None and self.points is not None:
+            sx, sy, p0 = self.mask_drag
+            px, py = self._to_photo(mx, my)
+            self.points = p0 + np.array([px - sx, py - sy], np.float32)
+            self.points[:, 0] = np.clip(self.points[:, 0], 1, self.pil.width - 2)
+            self.points[:, 1] = np.clip(self.points[:, 1], 1, self.pil.height - 2)
+            self.update()
+            return
         if self.drag_idx is not None and self.points is not None:
             self.points[self.drag_idx] = self._to_photo(mx, my)
             self.update()
-        elif self.panning is not None:
+            return
+        if self.panning is not None:
             sx, sy, px0, py0 = self.panning
             self.pan_x = px0 + (mx - sx)
             self.pan_y = py0 + (my - sy)
             self.update()
+            return
+        if self.points is not None:
+            best, dist = None, 13.0
+            for i, pt in enumerate(self.points):
+                wx, wy = self._to_widget(pt)
+                d = ((mx - wx) ** 2 + (my - wy) ** 2) ** 0.5
+                if d < dist:
+                    best, dist = i, d
+            if best != self.hover_idx:
+                self.hover_idx = best
+                self.update()
 
     def mouseReleaseEvent(self, e):
+        if self.mask_drag is not None:
+            self.mask_drag = None
+            self.changed.emit()
         if self.drag_idx is not None:
             self.drag_idx = None
             self.changed.emit()
@@ -312,23 +380,31 @@ class FaceMakerPanel(QWidget):
         col1.addWidget(self.player_list, 1)
         col1.addWidget(b_tpl)
 
-        # ---- Column 2: Portrait photo (with zoom/pan) & 7 landmarks ----
+        # ---- Column 2: Portrait photo (with zoom/pan) & 19-point draggable wireframe mask ----
         self.canvas = LandmarkCanvas()
         b_photo = QPushButton("2. Load portrait photo...")
         b_bake = QPushButton("Bake photo")
+        self.cb_move_mask = QCheckBox("Move whole mask")
+        b_m_down = QPushButton("Mask -")
+        b_m_up = QPushButton("Mask +")
         b_zface = QPushButton("Zoom to face")
         b_zreset = QPushButton("Reset zoom")
-        self.photo_note = QLabel("Wheel = zoom, drag empty = pan, drag dots onto eyes/nose/mouth/forehead/chin.")
+        self.photo_note = QLabel("Drag dots to fine-tune the 19-pt mask (hover for name). Shift+drag or checkbox moves whole mask; Shift+wheel scales mask.")
         self.photo_note.setWordWrap(True)
         col2 = QVBoxLayout()
         top2 = QHBoxLayout()
         top2.addWidget(b_photo)
         top2.addWidget(b_bake)
+        mask2 = QHBoxLayout()
+        mask2.addWidget(self.cb_move_mask, 1)
+        mask2.addWidget(b_m_down)
+        mask2.addWidget(b_m_up)
         zoom2 = QHBoxLayout()
         zoom2.addWidget(b_zface)
         zoom2.addWidget(b_zreset)
         col2.addLayout(top2)
         col2.addWidget(self.canvas, 0, Qt.AlignHCenter)
+        col2.addLayout(mask2)
         col2.addLayout(zoom2)
         col2.addWidget(self.photo_note)
         col2.addStretch(1)
@@ -435,6 +511,9 @@ class FaceMakerPanel(QWidget):
         b_tpl.clicked.connect(self.load_custom_template)
         b_photo.clicked.connect(self.load_photo)
         b_bake.clicked.connect(self.bake)
+        self.cb_move_mask.toggled.connect(lambda on: setattr(self.canvas, "move_mask_mode", bool(on)))
+        b_m_down.clicked.connect(lambda: self.canvas.scale_mask(1.0 / 1.08))
+        b_m_up.clicked.connect(lambda: self.canvas.scale_mask(1.08))
         b_zface.clicked.connect(self.canvas.zoom_to_face)
         b_zreset.clicked.connect(self.canvas.reset_zoom)
         self.canvas.changed.connect(self.bake)

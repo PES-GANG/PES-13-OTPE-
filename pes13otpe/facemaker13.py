@@ -18,14 +18,24 @@ from . import afs, faces13
 
 
 LANDMARK_NAMES = (
-    "Right eye (viewer's left)",
-    "Left eye (viewer's right)",
-    "Nose tip",
-    "Mouth right (viewer's left)",
-    "Mouth left (viewer's right)",
-    "Forehead",
-    "Chin",
+    "R.Eye Out", "R.Eye In", "L.Eye In", "L.Eye Out",
+    "R.Brow Out", "R.Brow In", "L.Brow In", "L.Brow Out",
+    "Nose Top", "Nose Tip", "Nose Base",
+    "M.Right", "Lip Top", "M.Left", "Lip Bot",
+    "Forehead", "Jaw R", "Chin", "Jaw L",
 )
+
+# Wireframe guide edges connecting the 19-point face mask on the portrait canvas
+MASK_EDGES = (
+    (15, 4), (4, 16), (16, 17), (17, 18), (18, 7), (7, 15),     # outer face contour
+    (4, 5), (6, 7),                                             # eyebrows
+    (0, 1), (2, 3),                                             # eyes
+    (8, 9), (9, 10),                                            # nose
+    (11, 12), (12, 13), (13, 14), (14, 11),                     # mouth diamond
+)
+
+# Outer contour polygon indices (in clockwise order around the face)
+CONTOUR_INDICES = (15, 4, 16, 17, 18, 7)
 
 
 @dataclass(frozen=True)
@@ -79,31 +89,33 @@ def _skin_mesh(meshes):
 
 
 def template_landmarks(meshes):
-    """Extract 7 canonical 3D facial landmarks (meters) from a PES 2013 KTMDL face mesh:
-    [right_eye, left_eye, nose_tip, mouth_right, mouth_left, forehead, chin]."""
+    """Extract 19 canonical 3D facial landmarks (meters) from a PES 2013 KTMDL face mesh matching LANDMARK_NAMES."""
     skin_pos = _skin_mesh(meshes)[0]
     eye_meshes = [m for m in meshes if m[1][:, 0].max() < 0]
     if len(eye_meshes) >= 2:
-        centers = [m[0].mean(axis=0) for m in eye_meshes]
-        eye_r = min(centers, key=lambda c: c[0])
-        eye_l = max(centers, key=lambda c: c[0])
+        eye_r_m = min(eye_meshes, key=lambda m: float(m[0][:, 0].mean()))
+        eye_l_m = max(eye_meshes, key=lambda m: float(m[0][:, 0].mean()))
+        eye_r = eye_r_m[0].mean(axis=0)
+        eye_l = eye_l_m[0].mean(axis=0)
+        er_w = max(float(np.ptp(eye_r_m[0][:, 0])) * 0.48, 0.011)
+        el_w = max(float(np.ptp(eye_l_m[0][:, 0])) * 0.48, 0.011)
     else:
         eye_r = np.array([-0.029, 0.055, 0.094], np.float32)
         eye_l = np.array([0.029, 0.055, 0.094], np.float32)
+        er_w = el_w = 0.013
 
-    eye_mid_x = 0.5 * (eye_r[0] + eye_l[0])
-    eye_y = 0.5 * (eye_r[1] + eye_l[1])
+    eye_mid_x = 0.5 * float(eye_r[0] + eye_l[0])
+    eye_y = 0.5 * float(eye_r[1] + eye_l[1])
     eye_sep = max(float(eye_l[0] - eye_r[0]), 0.04)
 
-    # Nose tip: front-most (+z) vertex near midline below eyes
     mid_band = (np.abs(skin_pos[:, 0] - eye_mid_x) < eye_sep * 0.28) & (skin_pos[:, 1] < eye_y) & (skin_pos[:, 1] > eye_y - eye_sep * 1.1)
     if mid_band.any():
         nose_idx = np.nonzero(mid_band)[0][int(np.argmax(skin_pos[mid_band, 2]))]
-        nose = skin_pos[nose_idx].copy()
+        nose_tip = skin_pos[nose_idx].copy()
     else:
-        nose = np.array([eye_mid_x, eye_y - 0.036, 0.130], np.float32)
+        nose_tip = np.array([eye_mid_x, eye_y - 0.036, 0.130], np.float32)
 
-    eye_to_nose = max(float(eye_y - nose[1]), 0.025)
+    eye_to_nose = max(float(eye_y - nose_tip[1]), 0.025)
 
     def nearest_front(tx, ty, z_min=0.04):
         front = skin_pos[:, 2] >= z_min
@@ -111,32 +123,60 @@ def template_landmarks(meshes):
         d = (pts[:, 0] - tx) ** 2 + (pts[:, 1] - ty) ** 2
         return pts[int(np.argmin(d))].copy()
 
-    mouth_y = nose[1] - 0.62 * eye_to_nose
-    mouth_r = nearest_front(eye_mid_x - 0.42 * eye_sep, mouth_y, z_min=0.05)
-    mouth_l = nearest_front(eye_mid_x + 0.42 * eye_sep, mouth_y, z_min=0.05)
-    forehead = nearest_front(eye_mid_x, eye_y + 1.15 * eye_to_nose, z_min=0.05)
+    # Eyes (0..3)
+    r_eye_out = np.array([eye_r[0] - er_w, eye_r[1], eye_r[2]], np.float32)
+    r_eye_in = np.array([eye_r[0] + er_w, eye_r[1], eye_r[2]], np.float32)
+    l_eye_in = np.array([eye_l[0] - el_w, eye_l[1], eye_l[2]], np.float32)
+    l_eye_out = np.array([eye_l[0] + el_w, eye_l[1], eye_l[2]], np.float32)
 
+    # Eyebrows (4..7)
+    brow_y = eye_y + 0.36 * eye_to_nose
+    r_brow_out = nearest_front(eye_r[0] - er_w * 1.35, brow_y - 0.002, z_min=0.05)
+    r_brow_in = nearest_front(eye_r[0] + er_w * 0.95, brow_y + 0.001, z_min=0.06)
+    l_brow_in = nearest_front(eye_l[0] - el_w * 0.95, brow_y + 0.001, z_min=0.06)
+    l_brow_out = nearest_front(eye_l[0] + el_w * 1.35, brow_y - 0.002, z_min=0.05)
+
+    # Nose (8..10)
+    nose_top = nearest_front(eye_mid_x, eye_y + 0.04 * eye_to_nose, z_min=0.07)
+    nose_base = nearest_front(eye_mid_x, nose_tip[1] - 0.24 * eye_to_nose, z_min=0.07)
+
+    # Mouth (11..14)
+    mouth_y = nose_tip[1] - 0.62 * eye_to_nose
+    m_right = nearest_front(eye_mid_x - 0.42 * eye_sep, mouth_y, z_min=0.05)
+    lip_top = nearest_front(eye_mid_x, mouth_y + 0.16 * eye_to_nose, z_min=0.06)
+    m_left = nearest_front(eye_mid_x + 0.42 * eye_sep, mouth_y, z_min=0.05)
+    lip_bot = nearest_front(eye_mid_x, mouth_y - 0.18 * eye_to_nose, z_min=0.06)
+
+    # Contour (15..18): Forehead, Jaw R, Chin, Jaw L
+    forehead = nearest_front(eye_mid_x, eye_y + 1.15 * eye_to_nose, z_min=0.05)
     chin_band = (np.abs(skin_pos[:, 0] - eye_mid_x) < eye_sep * 0.30) & (skin_pos[:, 1] < mouth_y - 0.015) & (skin_pos[:, 2] > 0.045)
     if chin_band.any():
-        # Pick the lowest front-protruding vertex on the chin
         cand = skin_pos[chin_band]
-        score = -cand[:, 1] + 0.35 * cand[:, 2]
-        chin = cand[int(np.argmax(score))].copy()
+        chin = cand[int(np.argmax(-cand[:, 1] + 0.35 * cand[:, 2]))].copy()
     else:
         chin = nearest_front(eye_mid_x, mouth_y - 0.95 * eye_to_nose, z_min=0.04)
 
-    return np.stack([eye_r, eye_l, nose, mouth_r, mouth_l, forehead, chin], axis=0).astype(np.float32)
+    jaw_y = 0.5 * (mouth_y + float(chin[1])) + 0.005
+    jaw_r = nearest_front(eye_mid_x - 1.05 * eye_sep, jaw_y, z_min=0.03)
+    jaw_l = nearest_front(eye_mid_x + 1.05 * eye_sep, jaw_y, z_min=0.03)
+
+    return np.stack([
+        r_eye_out, r_eye_in, l_eye_in, l_eye_out,
+        r_brow_out, r_brow_in, l_brow_in, l_brow_out,
+        nose_top, nose_tip, nose_base,
+        m_right, lip_top, m_left, lip_bot,
+        forehead, jaw_r, chin, jaw_l,
+    ], axis=0).astype(np.float32)
 
 
 def detect_photo_landmarks(pil_img):
-    """Estimate the 7 photo landmarks [(x, y) in pixels].
-    Uses MediaPipe FaceLandmarker / FaceMesh automatically if installed; otherwise falls back to a
-    fast pure-numpy skin-region heuristic that places the 7 draggable handles near the face."""
+    """Estimate the 19 photo landmarks [(x, y) in pixels] for the face mask.
+    Uses MediaPipe FaceMesh automatically if installed; otherwise places the 19-point mask
+    over the detected skin region in natural human proportions."""
     im = pil_img.convert("RGB")
     w, h = im.size
     arr = np.asarray(im, np.uint8)
 
-    # Optional MediaPipe auto-detection (compatible with AKralani/pes-2021-ai-face-generator)
     try:
         import mediapipe as mp
         if hasattr(mp, "solutions") and hasattr(mp.solutions, "face_mesh"):
@@ -146,18 +186,28 @@ def detect_photo_landmarks(pil_img):
                     lm = res.multi_face_landmarks[0].landmark
                     def pt(idx):
                         return np.array([lm[idx].x * w, lm[idx].y * h], np.float32)
-                    eye_r = 0.5 * (pt(33) + pt(133))
-                    eye_l = 0.5 * (pt(362) + pt(263))
-                    if eye_r[0] > eye_l[0]:
-                        eye_r, eye_l = eye_l, eye_r
-                    mouth_r, mouth_l = pt(61), pt(291)
-                    if mouth_r[0] > mouth_l[0]:
-                        mouth_r, mouth_l = mouth_l, mouth_r
-                    return np.stack([eye_r, eye_l, pt(1), mouth_r, mouth_l, pt(10), pt(152)], axis=0), True
+                    # MediaPipe indices for the 19 points
+                    r_eo, r_ei, l_ei, l_eo = pt(33), pt(133), pt(362), pt(263)
+                    r_bo, r_bi, l_bi, l_bo = pt(70), pt(107), pt(336), pt(300)
+                    mr, ml = pt(61), pt(291)
+                    jr, jl = pt(172), pt(397)
+                    if r_eo[0] > l_eo[0]:
+                        r_eo, r_ei, l_ei, l_eo = l_eo, l_ei, r_ei, r_eo
+                        r_bo, r_bi, l_bi, l_bo = l_bo, l_bi, r_bi, r_bo
+                        mr, ml = ml, mr
+                        jr, jl = jl, jr
+                    pts = np.stack([
+                        r_eo, r_ei, l_ei, l_eo,
+                        r_bo, r_bi, l_bi, l_bo,
+                        pt(168), pt(1), pt(2),
+                        mr, pt(0), ml, pt(17),
+                        pt(10), jr, pt(152), jl,
+                    ], axis=0)
+                    return pts, True
     except Exception:
         pass
 
-    # Pure-numpy skin-box fallback (YCbCr skin mask in the central 80% of the photo)
+    # Pure-numpy skin-box fallback (YCbCr skin mask)
     r, g, b = arr[:, :, 0].astype(np.float32), arr[:, :, 1].astype(np.float32), arr[:, :, 2].astype(np.float32)
     cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
     cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
@@ -172,21 +222,34 @@ def detect_photo_landmarks(pil_img):
         x0, x1 = np.percentile(xs, [12, 88])
         y0, y1 = np.percentile(ys, [8, 92])
         cx = 0.5 * (x0 + x1)
-        fw = max(x1 - x0, w * 0.20)
-        fh = max(y1 - y0, h * 0.25)
+        fw = max(x1 - x0, w * 0.18)
+        fh = max(y1 - y0, h * 0.22)
         cy = y0 + fh * 0.46
     else:
         cx, cy = w * 0.5, h * 0.45
         fw, fh = w * 0.42, h * 0.52
 
+    # Natural 19-point proportions around (cx, cy) with width fw and height fh
     pts = np.array([
-        [cx - fw * 0.23, cy - fh * 0.06],   # right eye (viewer's left)
-        [cx + fw * 0.23, cy - fh * 0.06],   # left eye (viewer's right)
-        [cx,             cy + fh * 0.11],   # nose tip
-        [cx - fw * 0.19, cy + fh * 0.27],   # mouth right
-        [cx + fw * 0.19, cy + fh * 0.27],   # mouth left
-        [cx,             cy - fh * 0.38],   # forehead
-        [cx,             cy + fh * 0.46],   # chin
+        [cx - fw * 0.31, cy - fh * 0.05],   # 0 R.Eye Out
+        [cx - fw * 0.12, cy - fh * 0.05],   # 1 R.Eye In
+        [cx + fw * 0.12, cy - fh * 0.05],   # 2 L.Eye In
+        [cx + fw * 0.31, cy - fh * 0.05],   # 3 L.Eye Out
+        [cx - fw * 0.35, cy - fh * 0.14],   # 4 R.Brow Out
+        [cx - fw * 0.10, cy - fh * 0.15],   # 5 R.Brow In
+        [cx + fw * 0.10, cy - fh * 0.15],   # 6 L.Brow In
+        [cx + fw * 0.35, cy - fh * 0.14],   # 7 L.Brow Out
+        [cx,             cy - fh * 0.06],   # 8 Nose Top
+        [cx,             cy + fh * 0.10],   # 9 Nose Tip
+        [cx,             cy + fh * 0.16],   # 10 Nose Base
+        [cx - fw * 0.18, cy + fh * 0.27],   # 11 M.Right
+        [cx,             cy + fh * 0.24],   # 12 Lip Top
+        [cx + fw * 0.18, cy + fh * 0.27],   # 13 M.Left
+        [cx,             cy + fh * 0.31],   # 14 Lip Bot
+        [cx,             cy - fh * 0.36],   # 15 Forehead
+        [cx - fw * 0.40, cy + fh * 0.26],   # 16 Jaw R
+        [cx,             cy + fh * 0.46],   # 17 Chin
+        [cx + fw * 0.40, cy + fh * 0.26],   # 18 Jaw L
     ], np.float32)
     pts[:, 0] = np.clip(pts[:, 0], 4, w - 5)
     pts[:, 1] = np.clip(pts[:, 1], 4, h - 5)
@@ -225,8 +288,12 @@ def _fit_projection(xyz_lm, photo_lm):
         s = max(float(np.sum(du * do)) / denom, 1.0)
         t = co - s * cu
         err = obs - (s * u0 + t)
-        # Weight eyes, nose, mouth higher than forehead/chin
-        w = np.array([2.0, 2.0, 2.0, 1.5, 1.5, 0.8, 0.8])[:len(obs), None]
+        # Weight eyes, nose, mouth higher than outer contour
+        if len(obs) == 19:
+            w = np.array([2.0, 2.0, 2.0, 2.0, 1.2, 1.2, 1.2, 1.2, 1.6, 2.2, 1.8,
+                          1.6, 1.6, 1.6, 1.6, 0.7, 0.8, 0.9, 0.8])[:, None]
+        else:
+            w = np.ones((len(obs), 1))
         return float(np.sum(w * err * err)), R, s, t
 
     # Coarse grid search over yaw (-35..+35 deg), pitch (-20..+20 deg), roll (-20..+20 deg)
@@ -263,16 +330,16 @@ def _fit_projection(xyz_lm, photo_lm):
     if axis[2] < 0:
         axis = -axis
 
-    # Small damped 2D residual correction (strictly clamped to avoid warping outside the face)
+    # Small damped 2D residual correction (with 19 points, aligns brows/nose/lips/jaw cleanly)
     q_lm = p3 @ R.T
     base_lm = s * np.column_stack([q_lm[:, 0], -q_lm[:, 1]]) + t
-    face_px = max(float(np.linalg.norm(obs[1] - obs[0])), 20.0)
-    residual = np.clip(obs - base_lm, -face_px * 0.14, face_px * 0.14)
+    face_px = max(float(np.ptp(obs[:, 0])), 24.0)
+    residual = np.clip(obs - base_lm, -face_px * 0.16, face_px * 0.16)
     xn = np.column_stack([q_lm[:, 0], -q_lm[:, 1]]) / max(float(np.ptp(q_lm[:, 0])), 0.04)
     k = len(xn)
     r = np.linalg.norm(xn[:, None, :] - xn[None, :, :], axis=-1)
     A = np.zeros((k + 3, k + 3), np.float64)
-    A[:k, :k] = r + np.eye(k) * 0.25
+    A[:k, :k] = r + np.eye(k) * 0.15
     A[:k, k:k + 2] = xn
     A[:k, k + 2] = 1.0
     A[k:k + 2, :k] = xn.T
@@ -292,11 +359,10 @@ def _fit_projection(xyz_lm, photo_lm):
         a2 = np.column_stack([q[:, 0], -q[:, 1]]) / scale_2d
         d = np.linalg.norm(a2[:, None, :] - xn[None, :, :], axis=-1)
         corr = d @ rbf_w + a2 @ rbf_p[:2] + rbf_p[2]
-        # Fade residual smoothly outside the central face so cheeks/jaw never distort
         dist_c = np.linalg.norm(a2, axis=1, keepdims=True)
-        gate = np.exp(-0.5 * (dist_c / 1.1) ** 2)
-        corr = np.clip(corr, -face_px * 0.15, face_px * 0.15) * gate
-        return (base + 0.55 * corr).astype(np.float32), q[:, 2].astype(np.float32)
+        gate = np.exp(-0.5 * (dist_c / 1.25) ** 2)
+        corr = np.clip(corr, -face_px * 0.18, face_px * 0.18) * gate
+        return (base + 0.72 * corr).astype(np.float32), q[:, 2].astype(np.float32)
 
     return project, axis.astype(np.float32)
 
@@ -354,7 +420,7 @@ def _fit_shape_warp(xyz_lm, photo_lm):
     except np.linalg.LinAlgError:
         rbf_w, rbf_p = np.zeros((k, 3)), np.zeros((4, 3))
 
-    chin_y = float(xyz[6, 1])
+    chin_y = float(xyz[17, 1]) if len(xyz) >= 18 else float(xyz[-1, 1])
 
     def warp(pos, strength=1.0):
         p = np.asarray(pos, np.float64)
@@ -405,9 +471,17 @@ class SculptParams:
     strokes: list = field(default_factory=list)   # [(center_3d (3,), delta_3d (3,), radius float)]
 
 
+def _key7(lm):
+    """Extract (eye_r, eye_l, nose, mouth_r, mouth_l, forehead, chin) from 19-point (or 7-point) landmarks."""
+    a = np.asarray(lm, np.float64)
+    if len(a) >= 19:
+        return (0.5 * (a[0] + a[1]), 0.5 * (a[2] + a[3]), a[9], a[11], a[13], a[15], a[17])
+    return tuple(a[:7])
+
+
 def make_sculpt_warp(xyz_lm, sculpt, base_warp=None, shape_fit=0.0):
     """Combine photo shape-fit warp + anatomical sliders + interactive 3D drag strokes into one warp(pos, s)."""
-    eye_r, eye_l, nose, mouth_r, mouth_l, forehead, chin = np.asarray(xyz_lm, np.float64)
+    eye_r, eye_l, nose, mouth_r, mouth_l, forehead, chin = _key7(xyz_lm)
     cx = 0.5 * (eye_r[0] + eye_l[0])
     cy = 0.5 * (forehead[1] + chin[1])
     chin_y = float(chin[1])
@@ -562,7 +636,7 @@ def bake_face(template_bin, photo_img, photo_lm):
         np.maximum.at(zmap, (rr + y0, cc + x0), zz)
 
     # 2. Sample homologous cheek skin tones (donor template vs photo desired)
-    eye_r, eye_l, nose, mouth_r, mouth_l, forehead, chin = xyz_lm
+    eye_r, eye_l, nose, mouth_r, mouth_l, forehead, chin = _key7(xyz_lm)
     cheek_3d = np.array([
         0.55 * eye_r + 0.45 * mouth_r + np.array([-0.008, 0.005, 0.0]),
         0.55 * eye_l + 0.45 * mouth_l + np.array([0.008, 0.005, 0.0]),
@@ -596,12 +670,20 @@ def bake_face(template_bin, photo_img, photo_lm):
     face_rx = max(float(eye_l[0] - eye_r[0]) * 1.18, 0.062)
     face_ry = max(0.5 * (forehead_y - chin_y) * 1.08, 0.080)
 
-    # Photo-space elliptical mask & eye-hole exclusion so background/jersey/eyeballs never bleed onto skin
-    p_eye_mid = 0.5 * (photo_lm[0] + photo_lm[1])
-    p_eye_sep = max(float(np.linalg.norm(photo_lm[1] - photo_lm[0])), 16.0)
-    p_face_c = 0.5 * (photo_lm[5] + photo_lm[6])
-    p_rx = max(p_eye_sep * 1.25, 22.0)
-    p_ry = max(0.5 * float(np.linalg.norm(photo_lm[6] - photo_lm[5])) * 1.05, 28.0)
+    # Photo-space mask from the user's placed 6-point outer contour polygon (blurred for soft edge)
+    from PIL import ImageDraw
+    if len(photo_lm) >= 19:
+        poly = [(float(photo_lm[i, 0]), float(photo_lm[i, 1])) for i in CONTOUR_INDICES]
+        # Slightly expand contour outward by 6% from its centroid so cheeks/forehead include full skin
+        pcx = sum(x for x, _ in poly) / len(poly)
+        pcy = sum(y for _, y in poly) / len(poly)
+        poly = [(pcx + (x - pcx) * 1.06, pcy + (y - pcy) * 1.06) for x, y in poly]
+        mask_im = Image.new("L", (pw, ph), 0)
+        ImageDraw.Draw(mask_im).polygon(poly, fill=255)
+        blur_r = max(3, int(max(np.ptp(photo_lm[:, 0]), 20.0) * 0.06))
+        photo_mask = np.asarray(mask_im.filter(ImageFilter.GaussianBlur(radius=blur_r)), np.float32) / 255.0
+    else:
+        photo_mask = np.ones((ph, pw), np.float32)
 
     uv_px = np.column_stack([skin_uv[:, 0] * tw, skin_uv[:, 1] * th])
     for tr in skin_tri:
@@ -648,12 +730,11 @@ def bake_face(template_bin, photo_img, photo_lm):
         jaw_w = np.clip((p3v[:, 1] - chin_y + 0.012) / 0.026, 0.0, 1.0)
         front_z_w = np.clip((p3v[:, 2] - 0.035) / 0.035, 0.0, 1.0)
 
-        # Photo-space oval mask (prevents sampling jersey or background)
+        # Photo-space contour mask (only projects pixels inside the user's placed face mask)
         p2v = p2[valid]
-        oval_2d = np.hypot((p2v[:, 0] - p_face_c[0]) / p_rx, (p2v[:, 1] - p_face_c[1]) / p_ry)
-        oval_2d_w = np.clip((1.05 - oval_2d) / 0.25, 0.0, 1.0)
+        pm_w = photo_mask[p2v[:, 1].astype(int), p2v[:, 0].astype(int)]
 
-        factor = (facing[valid] ** 1.6) * oval_3d_w * oval_2d_w * forehead_w * jaw_w * front_z_w
+        factor = (facing[valid] ** 1.6) * oval_3d_w * pm_w * forehead_w * jaw_w * front_z_w
         keep = factor > 0.015
         if not keep.any():
             continue

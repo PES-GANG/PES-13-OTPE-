@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.31
+
+- **Face Maker: 19-point draggable wireframe face mask** — replaces the 7 loose dots with a connected translucent wireframe mask over the portrait PNG (outer face contour, eyebrows, inner/outer eye corners, nose bridge/tip/base, upper/lower/corner lips, jaw and chin). Hover any dot to see its label without cluttering the face.
+- **Whole-mask move & scale**: toggle **Move whole mask** (or `Shift+drag`) to drag the entire 19-point mask onto the face at once, and use **Mask - / Mask +** (or `Shift+wheel`) to scale it to match the head size before fine-tuning individual points.
+- **Contour polygon masking**: projection now uses the exact 6-point outer contour polygon placed on the PNG so only pixels inside your face mask are baked onto the 3D head.
+
 ## 0.0.30
 
 - **Face Maker: portrait zoom & pan** — mouse-wheel zoom (up to 10×), drag empty space to pan, auto-zoom to face on photo load, plus *Zoom to face* and *Reset zoom* buttons so even waist-up photos can be aligned with pixel precision.
