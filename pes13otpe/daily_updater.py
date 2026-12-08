@@ -189,9 +189,10 @@ def _player_key_level(src, pid):
 
 
 def _estimate_ovr(member, club_key_avg=76, median_value=0):
-    """Estimate realistic PES 2013 key-ability level (66..92) anchored to the club's real PES 2013 level.
+    """Estimate realistic PES 2013 key-ability level (64..92) anchored to the club's real PES 2013 level.
 
-    Note: In PES 2013, in-game OVR ~70 requires key positional abilities around 75..78 (NOT 64, which yields ~45 OVR!).
+    Note: In PES 2013, in-game OVR ~70 requires key positional abilities around 75..78,
+    while youth/unproven reserves (~58..63 OVR) sit around 68..71.
     """
     base = max(68, min(89, int(club_key_avg)))
     adj = 0.0
@@ -203,14 +204,23 @@ def _estimate_ovr(member, club_key_avg=76, median_value=0):
         if median_value and median_value > 0:
             # Relative to teammates (avoids penalizing South American/older veterans on a European €10M scale)
             ratio = math.log10(max(member.transfer_value, 25_000) / max(median_value, 25_000))
-            adj += max(-4.0, min(5.0, ratio * 5.0))
+            adj += max(-4.0, min(4.0, ratio * 4.5))
+            if not member.starts:
+                adj -= 1.5
         else:
             v = math.log10(max(member.transfer_value, 50_000))
-            return int(max(69, min(90, round(71 + (v - 5.0) * 6.0))))
+            return int(max(68, min(90, round(70 + (v - 5.0) * 6.0))))
     elif member.starts:
         # Regular starter bonus when neither rating nor transfer value is available
-        adj += min(3.0, (member.starts - 2) * 0.8)
-    return int(max(66, min(92, round(base + adj))))
+        adj += min(2.0, (member.starts - 3) * 0.8)
+    else:
+        # Unrated, 0-value, 0-starts reserve / youth academy player -> clearly below first-team starters (~58..63 OVR)
+        adj -= 5.0
+        if 15 <= member.age <= 19:
+            adj -= 2.0
+        elif 20 <= member.age <= 21:
+            adj -= 1.0
+    return int(max(64, min(92, round(base + adj))))
 
 
 def _build_abilities(pos, key_level):
@@ -224,8 +234,8 @@ def _build_abilities(pos, key_level):
       19=Header acc, 20=Jump, 21=Teamwork, 22=Technique, 23=ATK awareness(1..3),
       24=Mentality, 25=Goalkeeping.
     """
-    k = max(66, min(92, int(key_level)))
-    mid = max(58, k - 4)
+    k = max(64, min(92, int(key_level)))
+    mid = max(56, k - 4)
     a = [mid] * 26
     # Special awareness fields (indices 5=DEF awareness, 16=Tactical, 23=ATK awareness)
     a[5] = 2
@@ -237,8 +247,8 @@ def _build_abilities(pos, key_level):
             a[i] = max(40, min(96, a[i] + delta))
 
     if pos == "GK":
-        bump([25], k - mid + 5)                    # Goalkeeping (top stat)
-        bump([6, 20, 2, 24], +5)                   # Responsiveness, Jump, Body balance, Mentality
+        bump([25], k - mid + 2)                    # Goalkeeping (aligned with outfield OVR scale)
+        bump([6, 20, 2, 24], +3)                   # Responsiveness, Jump, Body balance, Mentality
         bump([0, 8, 9, 14, 15, 17, 18, 19], -14)   # Outfield attacking stats
         a[5], a[23] = 3, 1
     elif pos == "CB":
@@ -417,6 +427,8 @@ def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_fo
         if m is not None and (action == "New player" or update_stats):
             reg = POS_TO_REG.get(m.position, 6)
             play = {reg} | {POS_TO_REG[ep] for ep in m.extra_positions if ep in POS_TO_REG}
+            if update_formation and slot_i < 11 and role_pos_idx is not None:
+                play.add(role_pos_idx)
             if pid >= 0 and action != "New player":
                 play |= {k for k in range(len(E.POS)) if src.flag(pid, E.POS_BYTE[k], 7)}
             ab = _build_abilities(m.position, _estimate_ovr(m, club_avg, median_val))
@@ -426,7 +438,8 @@ def plan_club(src, team, live, *, update_bio=True, update_stats=False, update_fo
             ab = [src.ability(pid, k) for k in range(26)]
             reg = src.get(pid, "reg_pos")
             p_idx = role_pos_idx if role_pos_idx is not None else reg
-            can = (p_idx == reg) or bool(src.flag(pid, E.POS_BYTE[p_idx], 7))
+            # Starters in update_formation will have their real tactical role enabled as playable
+            can = (p_idx == reg) or bool(src.flag(pid, E.POS_BYTE[p_idx], 7)) or (update_formation and slot_i < 11 and role_pos_idx is not None)
             return pes_overall(ab, p_idx, can)
         return 0
 
@@ -570,6 +583,8 @@ def apply_club(plan, eb_for_nations=None):
                 src.set(pid, "reg_pos", reg)
                 # Set playable positions (for existing players, keep previously playable positions too)
                 play = {reg} | {POS_TO_REG[ep] for ep in m.extra_positions if ep in POS_TO_REG}
+                if s.slot < 11 and s.role in E.POS and plan.update_formation:
+                    play.add(E.POS.index(s.role))
                 if s.action != "New player":
                     play |= {k for k in range(len(E.POS)) if src.flag(pid, E.POS_BYTE[k], 7)}
                 for k in range(len(E.POS)):
@@ -577,6 +592,9 @@ def apply_club(plan, eb_for_nations=None):
                 ovr = _estimate_ovr(m, club_avg, median_val)
                 for k, val in enumerate(_build_abilities(m.position, ovr)):
                     src.set_ability(pid, k, val)
+        if plan.update_formation and s.slot < 11 and s.role in E.POS:
+            # Ensure real Starting XI player can play their tactical role without touching their abilities
+            src.set_flag(pid, E.POS_BYTE[E.POS.index(s.role)], 7, True)
 
         squad_entries.append((pid, s.shirt))
 

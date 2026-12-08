@@ -637,6 +637,10 @@ def daily_updater_test():
     ovr_oop = du.pes_overall(ab_cam, 2, can_play=False)
     check(68 <= ovr_amf <= 82 and ovr_oop < ovr_amf - 15 and all(s.ovr > 0 for s in pl.slots),
           "Daily Updater computes PES 2013 positional OVR preview for starters and bench")
+    youth = ds.LivePlayer(name="Youth GK", position="GK", age=18, transfer_value=0, rating=0.0, starts=0)
+    ovr_youth = du.pes_overall(du._build_abilities("GK", du._estimate_ovr(youth, club_key_avg=76, median_value=200_000)), 0, True)
+    check(52 <= ovr_youth <= 63 and ovr_youth < ovr_amf - 8,
+          "Daily Updater gives unrated 18yo youth reserves realistic ~56-62 OVR below first-team starters")
 
 
 if __name__ == "__main__":

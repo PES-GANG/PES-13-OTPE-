@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.41
+
+- **Daily Updater: realistic youth reserve ratings & playable role flags**:
+  - Unrated, zero-value, zero-starts youth/reserve players now scale clearly below the club's first-team starter average (`-5` to `-7` key-level points depending on age 15–21, yielding ~56–60 OVR instead of 71–75 OVR) and GK ability scaling is aligned with outfield players.
+  - When `Apply real formation, Starting XI & captain` is checked, the 1-bit playable position flag is also enabled for each Starting XI player's real tactical role (without modifying their 26 abilities when `update_stats` is off), preventing `-16` out-of-position OVR penalties for players who shifted position in real life.
+
 ## 0.0.40
 
 - **Daily Updater: PES 2013 Overall Rating (OVR) preview for every player**:
