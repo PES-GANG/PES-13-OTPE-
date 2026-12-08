@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.26
+
+- **Faces: upgraded 3D studio renderer** — perspective camera, real KTMDL vertex normals, 3-point studio lighting (wrap diffuse + cool fill + rim + subtle specular), bilinear texture filtering, 2-pass smooth alpha-blended hair fringes, 2× supersampled anti-aliasing, and full 2-axis orbit (yaw/pitch) + scroll-wheel zoom + double-click reset.
+- **Faces: 3D head shape fitting in Face Generator** — optional live **3D head shape fit** slider (0–100%) that warps the PES 2013 `KTMDL` near and far head meshes in place to match the photograph's proportions while protecting the neck socket and back of the scalp.
+- **Faces: complete classification of unnamed game slots** — hides the 143 empty 2-item slots in `dt0d.img`, labels `dt0c.img #131` (build-face base), `dt0d.img #2546` (Edit Mode morph base), the 57 textured `dt0d.img` extra/NPC faces (`#2642`, `#2644–#2706`), and the unassigned/legacy Konami slots in `dt0c.img`.
+
 ## 0.0.25
 
 - **Faces: all preset faces and hair are now named** (1,265+ across `EDIT.bin`, Data Pack 6.0 `dt0f.img`, and Copa Libertadores databases, up from 605). Fixed the high-nibble bitmask that previously excluded over half of the players, added `dt0f.img` faces (`#156`/`#157`) and `dt0d.img` Edit Mode hair pairing, plus a *Named faces/hairs only* filter.

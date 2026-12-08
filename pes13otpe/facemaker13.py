@@ -81,7 +81,7 @@ def _skin_mesh(meshes):
 def template_landmarks(meshes):
     """Extract 7 canonical 3D facial landmarks (meters) from a PES 2013 KTMDL face mesh:
     [right_eye, left_eye, nose_tip, mouth_right, mouth_left, forehead, chin]."""
-    skin_pos, _, _ = _skin_mesh(meshes)
+    skin_pos = _skin_mesh(meshes)[0]
     eye_meshes = [m for m in meshes if m[1][:, 0].max() < 0]
     if len(eye_meshes) >= 2:
         centers = [m[0].mean(axis=0) for m in eye_meshes]
@@ -255,10 +255,91 @@ def _vertex_normals(pos, tri):
     return normals[weld]
 
 
-class BakedFace:
-    """Holds intermediate UV-baked skin layers so colour/softness adjustments re-blend instantaneously."""
+def _fit_shape_warp(xyz_lm, photo_lm):
+    """Build a smooth 3D head-shape warp field (thin-plate spline RBF) from photo proportions to the
+    PES 2013 KTMDL head, with neck and back-of-head protection (adapted from AKralani registration.py)."""
+    xyz = np.asarray(xyz_lm, np.float64)
+    obs = np.asarray(photo_lm, np.float64)
+    # 2D frontal template coordinates: +x right, +y down (matching image coordinates)
+    tpl_2d = np.column_stack([xyz[:, 0], -xyz[:, 1]])
+    ca, cb = obs.mean(axis=0), tpl_2d.mean(axis=0)
+    a0, b0 = obs - ca, tpl_2d - cb
+    u, sv, vt = np.linalg.svd(a0.T @ b0)
+    rot = u @ vt
+    if np.linalg.det(rot) < 0:
+        u[:, -1] *= -1
+        rot = u @ vt
+    denom = max(float(np.sum(a0 * a0)), 1e-8)
+    scale = float(np.sum(sv)) / denom
+    aligned = (a0 @ rot) * scale + cb
+    delta_2d = aligned - tpl_2d
+    delta_3d = np.column_stack([delta_2d[:, 0], -delta_2d[:, 1], np.zeros(len(xyz))])
+    # Clamp landmark shifts to +/-7 mm so rigged eyelids, lips and neck stay clean
+    delta_3d = np.clip(delta_3d, -0.007, 0.007)
 
-    def __init__(self, template_bin, meshes, native_rgba, photo_rgb, alpha, edge, donor, desired):
+    centre = xyz.mean(axis=0)
+    face_scale = max(float(np.ptp(xyz[:, 0])), 0.04)
+    xn = (xyz - centre) / face_scale
+    k = len(xn)
+    r = np.linalg.norm(xn[:, None, :] - xn[None, :, :], axis=-1)
+    A = np.zeros((k + 4, k + 4), np.float64)
+    A[:k, :k] = r + np.eye(k) * 0.08
+    A[:k, k:k + 3] = xn
+    A[:k, k + 3] = 1.0
+    A[k:k + 3, :k] = xn.T
+    A[k + 3, :k] = 1.0
+    rhs = np.zeros((k + 4, 3), np.float64)
+    rhs[:k] = delta_3d
+    try:
+        sol = np.linalg.solve(A, rhs)
+        rbf_w, rbf_p = sol[:k], sol[k:]
+    except np.linalg.LinAlgError:
+        rbf_w, rbf_p = np.zeros((k, 3)), np.zeros((4, 3))
+
+    chin_y = float(xyz[6, 1])
+
+    def warp(pos, strength=1.0):
+        p = np.asarray(pos, np.float64)
+        if strength <= 0.0:
+            return p.astype(np.float32)
+        a = (p - centre) / face_scale
+        d = np.linalg.norm(a[:, None, :] - xn[None, :, :], axis=-1)
+        raw = d @ rbf_w + a @ rbf_p[:3] + rbf_p[3]
+        raw = np.clip(raw, -0.008, 0.008)
+        # Protect neck socket (below chin) and back of scalp (z < 0.02) so head fits body & hair cleanly
+        neck_gate = np.clip((p[:, 1] - (chin_y - 0.012)) / 0.028, 0.0, 1.0)
+        front_gate = np.clip((p[:, 2] - 0.010) / 0.055, 0.0, 1.0)
+        gate = (neck_gate * front_gate)[:, None]
+        return (p + float(strength) * raw * gate).astype(np.float32)
+
+    return warp
+
+
+def warp_ktmdl(ktmdl_bytes, warp_fn, strength=1.0):
+    """In-place warp vertex positions (float3 at offset 0) in a KTMDL model without altering headers/bones/UVs."""
+    if strength <= 0.0 or ktmdl_bytes[:5] != b"KTMDL":
+        return ktmdl_bytes
+    buf = bytearray(ktmdl_bytes)
+    n, table = struct.unpack_from("<II", buf, 0x30)
+    for k in range(n // 2):
+        v = table + 64 * k
+        off, count = struct.unpack_from("<II", buf, v)
+        stride = buf[v + 9]
+        if stride < 12 or count == 0:
+            continue
+        start = v + off
+        raw = np.frombuffer(buf, np.uint8, count * stride, start).reshape(count, stride).copy()
+        pos = raw[:, :12].copy().view("<f4").astype(np.float32)
+        new_pos = warp_fn(pos, strength)
+        raw[:, :12] = new_pos.astype("<f4").view(np.uint8)
+        buf[start:start + count * stride] = raw.tobytes()
+    return bytes(buf)
+
+
+class BakedFace:
+    """Holds intermediate UV-baked skin layers and 3D shape warp so colour & shape adjustments update live."""
+
+    def __init__(self, template_bin, meshes, native_rgba, photo_rgb, alpha, edge, donor, desired, warp_fn=None):
         self.template_bin = template_bin
         self.meshes = meshes
         self.native_rgba = native_rgba      # H x W x 4 uint8
@@ -267,6 +348,19 @@ class BakedFace:
         self.edge = edge                    # H x W float32
         self.donor = donor                  # (3,) float32
         self.desired = desired              # (3,) float32
+        self.warp_fn = warp_fn
+
+    def preview_meshes(self, shape_fit=0.0):
+        """Return template meshes optionally warped by `shape_fit` (0.0..1.0) with recomputed smooth normals."""
+        if self.warp_fn is None or shape_fit <= 0.0:
+            return self.meshes
+        out = []
+        for mesh in self.meshes:
+            pos, uv, tri = mesh[0], mesh[1], mesh[2]
+            npos = self.warp_fn(pos, shape_fit)
+            nnrm = faces13._compute_normals(npos, tri)
+            out.append((npos, uv, tri, nnrm))
+        return out
 
     def composite_image(self, settings=FaceColour()):
         """Blend baked photo with native template texture -> PIL RGBA Image."""
@@ -277,19 +371,24 @@ class BakedFace:
         )
         return Image.fromarray(out, "RGBA")
 
-    def build_bin(self, settings=FaceColour()):
-        """Encode blended texture to DXT1 DDS and repack into a PES 2013 WESYS face .bin."""
-        return repack_face_bin(self.template_bin, self.composite_image(settings))
+    def build_bin(self, settings=FaceColour(), shape_fit=0.0):
+        """Warp KTMDL near+far (if shape_fit > 0), encode blended texture to DXT1 DDS, and repack WESYS .bin."""
+        return repack_face_bin(
+            self.template_bin, self.composite_image(settings),
+            warp_fn=self.warp_fn, shape_fit=shape_fit,
+        )
 
 
 def bake_face(template_bin, photo_img, photo_lm):
     """Project `photo_img` onto `template_bin`'s 3D KTMDL head mesh using the 7 `photo_lm` landmarks.
-    Returns a BakedFace ready for instant live colour tuning and .bin export."""
+    Returns a BakedFace ready for instant live colour & 3D shape tuning and .bin export."""
     meshes, native_pil = faces13.load(template_bin)
-    skin_pos, skin_uv, skin_tri = _skin_mesh(meshes)
+    sm = _skin_mesh(meshes)
+    skin_pos, skin_uv, skin_tri = sm[0], sm[1], sm[2]
     xyz_lm = template_landmarks(meshes)
     project, axis = _fit_projection(xyz_lm, photo_lm)
-    normals = _vertex_normals(skin_pos, skin_tri)
+    warp_fn = _fit_shape_warp(xyz_lm, photo_lm)
+    normals = sm[3] if len(sm) > 3 else _vertex_normals(skin_pos, skin_tri)
 
     pic = np.asarray(photo_img.convert("RGB"), np.float32)
     ph, pw = pic.shape[:2]
@@ -427,7 +526,7 @@ def bake_face(template_bin, photo_img, photo_lm):
     photo_rgb[valid_px] = sums[valid_px] / weights[valid_px, None]
     alpha = np.where(valid_px, 0.96 * np.clip(weights / 0.25, 0.0, 1.0), 0.0).astype(np.float32)
 
-    return BakedFace(template_bin, meshes, native_rgba, photo_rgb, alpha, soft_edge, donor, desired)
+    return BakedFace(template_bin, meshes, native_rgba, photo_rgb, alpha, soft_edge, donor, desired, warp_fn=warp_fn)
 
 
 # ------------------------------------------------------------------ DXT1 (BC1) DDS encoder & WESYS repacker
@@ -528,12 +627,17 @@ def encode_dds_dxt1(pil_img):
     return bytes(hdr) + b"".join(levels)
 
 
-def repack_face_bin(template_bin, new_texture_img):
-    """Replace the colour DDS texture (item 2) in a PES 2013 face .bin and repack as compressed WESYS."""
+def repack_face_bin(template_bin, new_texture_img, warp_fn=None, shape_fit=0.0):
+    """Replace the colour DDS texture (item 2) and optionally warp near/far KTMDL meshes (items 0-1)
+    in a PES 2013 face .bin, then repack as compressed WESYS."""
     body, _ = afs.unpack_entry(template_bin)
     c = afs.Container(body)
     if len(c.items) < 3 or c.items[2][1][:4] != b"WE00":
         raise faces13.FaceError("Template is not a valid PES 2013 face .bin")
+    if warp_fn is not None and shape_fit > 0.0:
+        for idx in (0, 1):
+            if idx < len(c.items) and c.items[idx][1][:5] == b"KTMDL":
+                c.items[idx][1] = warp_ktmdl(c.items[idx][1], warp_fn, shape_fit)
     old_tex = c.items[2][1]
     # Preserve the template texture dimensions (standard PES 2013 face = 256x512)
     old_im = Image.open(io.BytesIO(old_tex[16:]))

@@ -13,30 +13,55 @@ from . import afs, faces13, facemaker_dialog, gamefiles, gdb13
 
 
 class Head(QLabel):
-    """The head, turned by dragging."""
+    """3D head viewer: drag to orbit (yaw + pitch), scroll to zoom, double-click to reset."""
 
     def __init__(self):
         super().__init__()
-        self.parts, self.yaw, self.last = [], 20.0, None
+        self.parts = []
+        self.yaw, self.pitch, self.zoom = 18.0, -4.0, 1.0
+        self.last = None
         self.setFixedSize(480, 480)
         self.setAlignment(Qt.AlignCenter)
 
-    def draw(self):
+    def draw(self, fast=False):
         if not self.parts:
             self.setText("Choose a face")
             return
-        im = faces13.render(self.parts, self.yaw, 480)
-        q = QImage(im.tobytes(), im.width, im.height, im.width * 3, QImage.Format_RGB888)
-        self.setPixmap(QPixmap.fromImage(q.copy()))
+        if fast:
+            im = faces13.render(self.parts, self.yaw, 240, pitch=self.pitch, zoom=self.zoom, supersample=1)
+            q = QImage(im.tobytes(), im.width, im.height, im.width * 3, QImage.Format_RGB888)
+            pm = QPixmap.fromImage(q.copy()).scaled(480, 480, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        else:
+            im = faces13.render(self.parts, self.yaw, 480, pitch=self.pitch, zoom=self.zoom, supersample=2)
+            q = QImage(im.tobytes(), im.width, im.height, im.width * 3, QImage.Format_RGB888)
+            pm = QPixmap.fromImage(q.copy())
+        self.setPixmap(pm)
 
     def mousePressEvent(self, e):
-        self.last = e.position().x()
+        self.last = (e.position().x(), e.position().y())
 
     def mouseMoveEvent(self, e):
         if self.last is not None:
-            self.yaw += (e.position().x() - self.last) * 0.6
-            self.last = e.position().x()
-            self.draw()
+            dx = e.position().x() - self.last[0]
+            dy = e.position().y() - self.last[1]
+            self.yaw += dx * 0.65
+            self.pitch = max(-35.0, min(35.0, self.pitch + dy * 0.45))
+            self.last = (e.position().x(), e.position().y())
+            self.draw(fast=True)
+
+    def mouseReleaseEvent(self, e):
+        if self.last is not None:
+            self.last = None
+            self.draw(fast=False)
+
+    def wheelEvent(self, e):
+        step = 1.10 if e.angleDelta().y() > 0 else 1 / 1.10
+        self.zoom = max(0.65, min(2.0, self.zoom * step))
+        self.draw(fast=False)
+
+    def mouseDoubleClickEvent(self, e):
+        self.yaw, self.pitch, self.zoom = 18.0, -4.0, 1.0
+        self.draw(fast=False)
 
 
 class FacesTab(QWidget):
@@ -86,7 +111,7 @@ class FacesTab(QWidget):
             row.addWidget(b)
         right = QVBoxLayout()
         right.addWidget(self.head, 0, Qt.AlignHCenter)
-        right.addWidget(QLabel("Drag to turn. The eyes are a stand-in (the game has them apart)."), 0, Qt.AlignHCenter)
+        right.addWidget(QLabel("Drag to orbit (yaw/pitch), scroll to zoom, double-click to reset."), 0, Qt.AlignHCenter)
         right.addLayout(row)
         right.addWidget(b_gen)
         right.addWidget(self.info)
@@ -155,9 +180,13 @@ class FacesTab(QWidget):
         self.game_list.clear()
         want = self.kind.currentData()
         only_named = self.named_only.isChecked()
-        named_count = 0
-        for img, n, kind, _, _ in rows:
+        named_count = empty_skipped = 0
+        for img, n, kind, items, _ in rows:
             if kind != want:
+                continue
+            # Entries with < 3 items (e.g. 143 blank slots in dt0d.img #2642-2841) have no texture
+            if items < 3:
+                empty_skipped += 1
                 continue
             owner = (self.face_owners if kind == "face" else self.hair_owners).get((img, n))
             if owner:
@@ -166,8 +195,18 @@ class FacesTab(QWidget):
                 continue
             if owner:
                 label = "%s  #%d  -  %s (ID %d)" % (img, n, owner[0], owner[-1])
+            elif img == "dt0c.img" and kind == "face" and n == faces13.FACE_FIRST:
+                label = "%s  #%d  -  Default build-face base (face id 1)" % (img, n)
+            elif img == "dt0c.img" and kind == "face" and faces13.FACE_FIRST < n < faces13.FACE_FIRST + faces13.PAIRS:
+                label = "%s  #%d  -  Unassigned / legacy Konami slot (face id %d)" % (img, n, n - faces13.FACE_FIRST + 1)
+            elif img == "dt0d.img" and kind == "face" and n == 2546:
+                label = "%s  #%d  -  Edit Mode morph base head (no texture)" % (img, n)
+            elif img == "dt0d.img" and kind == "face" and faces13.EXTRA_FACE_FIRST <= n < faces13.EXTRA_FACE_FIRST + faces13.EXTRA_PAIRS:
+                label = "%s  #%d  -  Extra / NPC face #%d" % (img, n, n - faces13.EXTRA_FACE_FIRST + 1)
             elif img == "dt0d.img" and kind == "hair" and faces13.STD_HAIR_FIRST <= n < faces13.STD_HAIR_FIRST + faces13.STD_HAIRS:
                 label = "%s  #%d  -  Edit Mode hair #%d" % (img, n, n - faces13.STD_HAIR_FIRST + 1)
+            elif img == "dt0d.img" and kind == "hair" and faces13.EXTRA_HAIR_FIRST <= n < faces13.EXTRA_HAIR_FIRST + faces13.EXTRA_PAIRS:
+                label = "%s  #%d  -  Extra / NPC hair #%d" % (img, n, n - faces13.EXTRA_HAIR_FIRST + 1)
             else:
                 label = "%s  #%d  %s" % (img, n, kind)
             it = QListWidgetItem(label)
@@ -175,7 +214,8 @@ class FacesTab(QWidget):
             self.game_list.addItem(it)
         self.apply_filter()
         if rows:
-            self.info.setText("%d named %ss shown (%d total in list)." % (named_count, want, self.game_list.count()))
+            extra = (" (%d empty slots hidden)" % empty_skipped) if empty_skipped else ""
+            self.info.setText("%d named %ss (%d shown%s)." % (named_count, want, self.game_list.count(), extra))
 
     def scan(self):
         game = self.game()

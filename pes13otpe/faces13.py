@@ -20,8 +20,20 @@ class FaceError(ValueError):
     pass
 
 
+def _compute_normals(pos, tri):
+    """Smooth welded vertex normals when a KTMDL mesh lacks explicit normal attributes."""
+    _, weld = np.unique(np.round(pos, 5), axis=0, return_inverse=True)
+    nrm = np.zeros((int(weld.max()) + 1, 3), np.float32)
+    t = pos[tri]
+    area = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    for c in tri.T:
+        np.add.at(nrm, weld[c], area)
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-8)
+    return nrm[weld]
+
+
 def model_meshes(b):
-    """KTMDL -> [(positions N x 3, uv N x 2, triangles T x 3)]."""
+    """KTMDL -> [(positions N x 3, uv N x 2, triangles T x 3, normals N x 3)]."""
     if b[:5] != b"KTMDL":
         raise FaceError("not a KTMDL model")
     n, table = struct.unpack_from("<II", b, 0x30)
@@ -33,6 +45,7 @@ def model_meshes(b):
         stride, elements = b[v + 9], b[v + 10]
         decl = v + struct.unpack_from("<I", b, v + 12)[0]
         uv_at = [b[decl + 4 * e + 1] for e in range(elements) if b[decl + 4 * e + 3] == 0x16]
+        nrm_at = [b[decl + 4 * e + 1] for e in range(elements) if b[decl + 4 * e + 3] == 0x12 and b[decl + 4 * e + 2] == 2]
         raw = np.frombuffer(b, np.uint8, count * stride, v + off).reshape(count, stride)
         pos = raw[:, :12].copy().view("<f4").astype(np.float32)
         uv = (raw[:, uv_at[0]:uv_at[0] + 8].copy().view("<f4").astype(np.float32) if uv_at
@@ -43,7 +56,15 @@ def model_meshes(b):
             continue
         tri = np.stack([s[:-2], s[1:-1], s[2:]], 1)
         tri = tri[(tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])]
-        out.append((pos, uv, tri))
+        if len(tri) == 0:
+            continue
+        if nrm_at and nrm_at[0] + 12 <= stride:
+            nrm = raw[:, nrm_at[0]:nrm_at[0] + 12].copy().view("<f4").astype(np.float32)
+            lens = np.linalg.norm(nrm, axis=1, keepdims=True)
+            nrm = np.where(lens > 1e-6, nrm / np.maximum(lens, 1e-6), _compute_normals(pos, tri))
+        else:
+            nrm = _compute_normals(pos, tri)
+        out.append((pos, uv, tri, nrm))
     return out
 
 
@@ -172,15 +193,34 @@ def read_index(game):
 
 
 def _eye(u, v):
-    """A plain brown eye: the eye meshes centre their texture at (-0.5, 0.5); 1 unit of UV is about 4 cm."""
-    r = np.hypot(u + 0.5, v - 0.5)
-    colour = np.empty((len(r), 4), np.uint8)
-    colour[:] = (188, 172, 166, 255)                       # white of the eye
-    colour[r < 0.155] = (46, 30, 22, 255)                  # rim of the iris
-    colour[r < 0.135] = (88, 57, 36, 255)                  # iris
-    colour[r < 0.062] = (14, 10, 9, 255)                   # pupil
-    colour[np.hypot(u + 0.55, v - 0.45) < 0.028] = (225, 225, 225, 255)
-    return colour
+    """Natural shaded eye texture: the eye meshes centre their texture at (-0.5, 0.5)."""
+    du, dv = u + 0.5, v - 0.5
+    r = np.hypot(du, dv)
+    colour = np.empty((len(r), 4), np.float32)
+    # Soft sclera with subtle radial shading & upper-lid shadow
+    sclera_shade = np.clip(1.0 - 0.18 * (r / 0.45) ** 2 - np.clip(-dv * 0.55, 0.0, 0.25), 0.70, 1.0)
+    colour[:, 0] = 224.0 * sclera_shade
+    colour[:, 1] = 212.0 * sclera_shade
+    colour[:, 2] = 205.0 * sclera_shade
+    colour[:, 3] = 255.0
+    # Limbal ring
+    limbal = r < 0.162
+    colour[limbal, :3] = (38.0, 26.0, 20.0)
+    # Iris with subtle radial gradient
+    iris = r < 0.142
+    if iris.any():
+        t_ir = np.clip((r[iris] - 0.06) / 0.082, 0.0, 1.0)
+        colour[iris, 0] = 112.0 - 38.0 * t_ir
+        colour[iris, 1] = 74.0 - 28.0 * t_ir
+        colour[iris, 2] = 46.0 - 18.0 * t_ir
+    # Pupil
+    colour[r < 0.062, :3] = (14.0, 11.0, 10.0)
+    # Primary + secondary specular catchlights
+    hi1 = np.exp(-((du + 0.045) ** 2 + (dv + 0.048) ** 2) / (2.0 * 0.022 ** 2))
+    hi2 = 0.45 * np.exp(-((du - 0.055) ** 2 + (dv - 0.052) ** 2) / (2.0 * 0.014 ** 2))
+    hi = np.clip(hi1 + hi2, 0.0, 1.0)[:, None]
+    colour[:, :3] = colour[:, :3] * (1.0 - hi) + 250.0 * hi
+    return np.clip(colour, 0, 255).astype(np.uint8)
 
 
 def _scan_player_buf(buf, face_owners, hair_owners, player_names):
@@ -261,23 +301,91 @@ def player_faces(eb):
     return out
 
 
-def render(parts, yaw=0.0, size=420, background=(60, 64, 72)):
-    """parts = [(meshes, texture)] (face, hair) -> RGB picture seen from `yaw` degrees."""
-    img = np.empty((size, size, 3), np.uint8)
-    img[:] = background
+def _studio_bg(size, background):
+    """Subtle radial studio vignette backdrop."""
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
+    r2 = ((xx - size * 0.5) / (size * 0.62)) ** 2 + ((yy - size * 0.42) / (size * 0.62)) ** 2
+    vig = np.clip(1.18 - 0.42 * r2, 0.62, 1.18)[..., None]
+    bg = np.asarray(background, np.float32)[None, None, :] * vig
+    return np.clip(bg, 0, 255)
+
+
+def _bilinear(t, u, v):
+    """Vectorized bilinear RGBA texture lookup (wrapped)."""
+    th, tw = t.shape[:2]
+    fx = (u * tw - 0.5) % tw
+    fy = (v * th - 0.5) % th
+    x0 = fx.astype(np.int32)
+    y0 = fy.astype(np.int32)
+    x1 = (x0 + 1) % tw
+    y1 = (y0 + 1) % th
+    dx = (fx - x0)[:, None]
+    dy = (fy - y0)[:, None]
+    c00 = t[y0, x0]
+    c10 = t[y0, x1]
+    c01 = t[y1, x0]
+    c11 = t[y1, x1]
+    return (1.0 - dy) * ((1.0 - dx) * c00 + dx * c10) + dy * ((1.0 - dx) * c01 + dx * c11)
+
+
+def _render_core(parts, yaw=0.0, pitch=0.0, zoom=1.0, size=420, background=(52, 58, 68)):
+    """Perspective 3D renderer with smooth Phong/wrap lighting, bilinear textures, and soft alpha-blended hair."""
+    img = _studio_bg(size, background)
     depth = np.full((size, size), -1e9, np.float32)
-    a = np.radians(yaw)
-    rot = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]], np.float32)
-    scale = size / 0.30
-    for meshes, texture in parts:
-        t = np.asarray(texture)
-        th, tw = t.shape[:2]
-        for pos, uv, tri in meshes:
-            eyes = uv[:, 0].max() < 0                # the eyes use the game's shared eye texture: drawn here
+
+    ay, ap = np.radians(yaw), np.radians(pitch)
+    cy, sy = np.cos(ay), np.sin(ay)
+    cp, sp = np.cos(ap), np.sin(ap)
+    rot_y = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]], np.float32)
+    rot_x = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]], np.float32)
+    rot = rot_x @ rot_y
+
+    cam_z = 0.72
+    scale = (size / 0.29) * float(zoom)
+
+    # 3-point studio lights (camera space, +z toward camera)
+    l_key = np.array([-0.34, 0.44, 0.83], np.float32)
+    l_key /= np.linalg.norm(l_key)
+    l_fill = np.array([0.55, 0.14, 0.82], np.float32)
+    l_fill /= np.linalg.norm(l_fill)
+    h_key = l_key + np.array([0.0, 0.0, 1.0], np.float32)
+    h_key /= np.linalg.norm(h_key)
+
+    translucent_tris = []
+
+    def shade(rgb, n, is_eye):
+        # Soft wrap-diffuse key + cool fill + rim + subtle Blinn-Phong specular
+        nd_k = np.clip((n @ l_key + 0.25) / 1.25, 0.0, 1.0)
+        nd_f = np.clip((n @ l_fill + 0.15) / 1.15, 0.0, 1.0)
+        nd_v = np.clip(n[:, 2], 0.0, 1.0)
+        rim = ((1.0 - nd_v) ** 2.6) * 0.16
+        nd_h = np.clip(n @ h_key, 0.0, 1.0)
+        if is_eye:
+            spec = (nd_h ** 64.0) * 55.0
+            lit = rgb * (0.42 + 0.56 * nd_k + 0.14 * nd_f)[:, None] + spec[:, None]
+        else:
+            spec = (nd_h ** 18.0) * 18.0
+            # Warm key tint + cool fill + soft rim
+            k_col = (0.34 + 0.60 * nd_k)[:, None] * np.array([1.02, 1.00, 0.98], np.float32)
+            f_col = (0.16 * nd_f)[:, None] * np.array([0.92, 0.96, 1.04], np.float32)
+            lit = rgb * (k_col + f_col) + (spec + rim * 120.0)[:, None]
+        return np.clip(lit, 0.0, 255.0)
+
+    for part_idx, (meshes, texture) in enumerate(parts):
+        t = np.asarray(texture, np.float32)
+        has_soft_alpha = bool((t[:, :, 3] < 245).any())
+        for mesh in meshes:
+            pos, uv, tri = mesh[0], mesh[1], mesh[2]
+            nrm = mesh[3] if len(mesh) > 3 else _compute_normals(pos, tri)
+            eyes = uv[:, 0].max() < 0
             p = pos @ rot.T
-            x = size / 2 + p[:, 0] * scale
-            y = size / 2 - (p[:, 1] - 0.035) * scale
+            n_rot = nrm @ rot.T
+            persp = cam_z / np.maximum(cam_z - p[:, 2], 0.15)
+            x = size * 0.5 + p[:, 0] * scale * persp
+            y = size * 0.5 - (p[:, 1] - 0.036) * scale * persp
             z = p[:, 2]
+
+            # Pass 1: opaque geometry (and opaque core of hair)
             for tr in tri:
                 tx, ty = x[tr], y[tr]
                 x0, x1 = max(int(tx.min()), 0), min(int(tx.max()) + 2, size)
@@ -285,24 +393,81 @@ def render(parts, yaw=0.0, size=420, background=(60, 64, 72)):
                 d = (ty[1] - ty[2]) * (tx[0] - tx[2]) + (tx[2] - tx[1]) * (ty[0] - ty[2])
                 if x1 <= x0 or y1 <= y0 or abs(d) < 1e-6:
                     continue
+                if has_soft_alpha:
+                    translucent_tris.append((float(z[tr].mean()), tr, x, y, z, uv, n_rot, t))
                 gx, gy = np.meshgrid(np.arange(x0, x1) + 0.5, np.arange(y0, y1) + 0.5)
                 w0 = ((ty[1] - ty[2]) * (gx - tx[2]) + (tx[2] - tx[1]) * (gy - ty[2])) / d
                 w1 = ((ty[2] - ty[0]) * (gx - tx[2]) + (tx[0] - tx[2]) * (gy - ty[2])) / d
-                w2 = 1 - w0 - w1
+                w2 = 1.0 - w0 - w1
                 zz = w0 * z[tr[0]] + w1 * z[tr[1]] + w2 * z[tr[2]]
                 zb = depth[y0:y1, x0:x1]
                 m = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4) & (zz > zb)
                 if not m.any():
                     continue
-                u = w0[m] * uv[tr[0], 0] + w1[m] * uv[tr[1], 0] + w2[m] * uv[tr[2], 0]
-                v = w0[m] * uv[tr[0], 1] + w1[m] * uv[tr[1], 1] + w2[m] * uv[tr[2], 1]
+                b0, b1, b2 = w0[m], w1[m], w2[m]
+                u = b0 * uv[tr[0], 0] + b1 * uv[tr[1], 0] + b2 * uv[tr[2], 0]
+                v = b0 * uv[tr[0], 1] + b1 * uv[tr[1], 1] + b2 * uv[tr[2], 1]
                 if eyes:
-                    colour = _eye(u, v)
+                    colour = _eye(u, v).astype(np.float32)
                 else:
-                    colour = t[(v * th).astype(int) % th, (u * tw).astype(int) % tw]
-                keep = colour[:, 3] > 100
+                    colour = _bilinear(t, u, v)
+                thresh = 215.0 if has_soft_alpha else 100.0
+                keep = colour[:, 3] > thresh
+                if not keep.any():
+                    continue
+                nv = b0[keep, None] * n_rot[tr[0]] + b1[keep, None] * n_rot[tr[1]] + b2[keep, None] * n_rot[tr[2]]
+                nv /= np.maximum(np.linalg.norm(nv, axis=1, keepdims=True), 1e-8)
+                # Flip back-facing normals softly for double-sided hair cards
+                if has_soft_alpha:
+                    nv = np.where(nv[:, 2:3] < 0, -nv, nv)
+                lit = shade(colour[keep, :3], nv, eyes)
                 rows, cols = np.nonzero(m)
                 rows, cols = rows[keep] + y0, cols[keep] + x0
-                img[rows, cols] = colour[keep, :3]
+                img[rows, cols] = lit
                 depth[rows, cols] = zz[m][keep]
-    return Image.fromarray(img)
+
+    # Pass 2: soft alpha-blended hair fringes (sorted back-to-front)
+    if translucent_tris:
+        translucent_tris.sort(key=lambda item: item[0])
+        for _, tr, x, y, z, uv, n_rot, t in translucent_tris:
+            tx, ty = x[tr], y[tr]
+            x0, x1 = max(int(tx.min()), 0), min(int(tx.max()) + 2, size)
+            y0, y1 = max(int(ty.min()), 0), min(int(ty.max()) + 2, size)
+            d = (ty[1] - ty[2]) * (tx[0] - tx[2]) + (tx[2] - tx[1]) * (ty[0] - ty[2])
+            if x1 <= x0 or y1 <= y0 or abs(d) < 1e-6:
+                continue
+            gx, gy = np.meshgrid(np.arange(x0, x1) + 0.5, np.arange(y0, y1) + 0.5)
+            w0 = ((ty[1] - ty[2]) * (gx - tx[2]) + (tx[2] - tx[1]) * (gy - ty[2])) / d
+            w1 = ((ty[2] - ty[0]) * (gx - tx[2]) + (tx[0] - tx[2]) * (gy - ty[2])) / d
+            w2 = 1.0 - w0 - w1
+            zz = w0 * z[tr[0]] + w1 * z[tr[1]] + w2 * z[tr[2]]
+            zb = depth[y0:y1, x0:x1]
+            m = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4) & (zz > zb - 0.002)
+            if not m.any():
+                continue
+            b0, b1, b2 = w0[m], w1[m], w2[m]
+            u = b0 * uv[tr[0], 0] + b1 * uv[tr[1], 0] + b2 * uv[tr[2], 0]
+            v = b0 * uv[tr[0], 1] + b1 * uv[tr[1], 1] + b2 * uv[tr[2], 1]
+            colour = _bilinear(t, u, v)
+            keep = (colour[:, 3] > 18.0) & (colour[:, 3] <= 215.0)
+            if not keep.any():
+                continue
+            nv = b0[keep, None] * n_rot[tr[0]] + b1[keep, None] * n_rot[tr[1]] + b2[keep, None] * n_rot[tr[2]]
+            nv /= np.maximum(np.linalg.norm(nv, axis=1, keepdims=True), 1e-8)
+            nv = np.where(nv[:, 2:3] < 0, -nv, nv)
+            lit = shade(colour[keep, :3], nv, False)
+            a = (colour[keep, 3] / 255.0)[:, None]
+            rows, cols = np.nonzero(m)
+            rows, cols = rows[keep] + y0, cols[keep] + x0
+            img[rows, cols] = img[rows, cols] * (1.0 - a) + lit * a
+
+    return Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
+
+
+def render(parts, yaw=0.0, size=420, background=(52, 58, 68), pitch=0.0, zoom=1.0, supersample=1):
+    """parts = [(meshes, texture)] (face, hair) -> RGB picture seen from (yaw, pitch) degrees."""
+    ss = max(1, int(supersample))
+    im = _render_core(parts, yaw=yaw, pitch=pitch, zoom=zoom, size=size * ss, background=background)
+    if ss > 1:
+        im = im.resize((size, size), Image.Resampling.LANCZOS)
+    return im

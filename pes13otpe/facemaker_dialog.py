@@ -104,30 +104,55 @@ class LandmarkCanvas(QLabel):
 
 
 class PreviewHead(QLabel):
-    """3D rotating preview of the baked PES 2013 head."""
+    """3D rotating preview of the baked PES 2013 head (drag to orbit, scroll to zoom, double-click to reset)."""
 
     def __init__(self):
         super().__init__("Load a photo to bake onto this head")
         self.setFixedSize(360, 360)
         self.setAlignment(Qt.AlignCenter)
-        self.setStyleSheet("background: #3c4048; color: #ccc; border: 1px solid #444;")
-        self.parts, self.yaw, self.last = [], 14.0, None
+        self.setStyleSheet("background: #343a44; color: #ccc; border: 1px solid #444;")
+        self.parts = []
+        self.yaw, self.pitch, self.zoom = 14.0, -4.0, 1.0
+        self.last = None
 
-    def draw(self):
+    def draw(self, fast=False):
         if not self.parts:
             return
-        im = faces13.render(self.parts, self.yaw, 360)
-        q = QImage(im.tobytes(), im.width, im.height, im.width * 3, QImage.Format_RGB888)
-        self.setPixmap(QPixmap.fromImage(q.copy()))
+        if fast:
+            im = faces13.render(self.parts, self.yaw, 200, pitch=self.pitch, zoom=self.zoom, supersample=1)
+            q = QImage(im.tobytes(), im.width, im.height, im.width * 3, QImage.Format_RGB888)
+            pm = QPixmap.fromImage(q.copy()).scaled(360, 360, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        else:
+            im = faces13.render(self.parts, self.yaw, 360, pitch=self.pitch, zoom=self.zoom, supersample=2)
+            q = QImage(im.tobytes(), im.width, im.height, im.width * 3, QImage.Format_RGB888)
+            pm = QPixmap.fromImage(q.copy())
+        self.setPixmap(pm)
 
     def mousePressEvent(self, e):
-        self.last = e.position().x()
+        self.last = (e.position().x(), e.position().y())
 
     def mouseMoveEvent(self, e):
         if self.last is not None:
-            self.yaw += (e.position().x() - self.last) * 0.6
-            self.last = e.position().x()
-            self.draw()
+            dx = e.position().x() - self.last[0]
+            dy = e.position().y() - self.last[1]
+            self.yaw += dx * 0.65
+            self.pitch = max(-35.0, min(35.0, self.pitch + dy * 0.45))
+            self.last = (e.position().x(), e.position().y())
+            self.draw(fast=True)
+
+    def mouseReleaseEvent(self, e):
+        if self.last is not None:
+            self.last = None
+            self.draw(fast=False)
+
+    def wheelEvent(self, e):
+        step = 1.10 if e.angleDelta().y() > 0 else 1 / 1.10
+        self.zoom = max(0.65, min(2.0, self.zoom * step))
+        self.draw(fast=False)
+
+    def mouseDoubleClickEvent(self, e):
+        self.yaw, self.pitch, self.zoom = 14.0, -4.0, 1.0
+        self.draw(fast=False)
 
 
 class FaceMakerDialog(QDialog):
@@ -164,14 +189,18 @@ class FaceMakerDialog(QDialog):
         self.preview.draw()
 
         self.show_orig = QCheckBox("Show original template (compare)")
+        self.s_shape = self._slider(0, 100, 45)
         self.s_match = self._slider(0, 100, 35)
         self.s_soft = self._slider(0, 100, 35)
         self.s_bright = self._slider(-40, 40, 0)
         self.s_warm = self._slider(-30, 30, 0)
-        self.l_match, self.l_soft, self.l_bright, self.l_warm = QLabel("35"), QLabel("35"), QLabel("0"), QLabel("0")
+        self.l_shape, self.l_match, self.l_soft, self.l_bright, self.l_warm = (
+            QLabel("45%"), QLabel("35"), QLabel("35"), QLabel("0"), QLabel("0"),
+        )
 
         form = QFormLayout()
         for title, sl, lbl in (
+            ("3D head shape fit", self.s_shape, self.l_shape),
             ("Match skin tone", self.s_match, self.l_match),
             ("Edge softness", self.s_soft, self.l_soft),
             ("Brightness", self.s_bright, self.l_bright),
@@ -218,9 +247,12 @@ class FaceMakerDialog(QDialog):
         b_bake.clicked.connect(self.bake)
         self.canvas.changed.connect(self.bake)
         self.show_orig.toggled.connect(self.refresh_preview)
+        self.s_shape.valueChanged.connect(lambda v: (self.l_shape.setText("%d%%" % v), self.refresh_preview(fast=True)))
+        self.s_shape.sliderReleased.connect(lambda: self.refresh_preview(fast=False))
         for sl, lbl in ((self.s_match, self.l_match), (self.s_soft, self.l_soft),
                         (self.s_bright, self.l_bright), (self.s_warm, self.l_warm)):
-            sl.valueChanged.connect(lambda v, l=lbl: (l.setText(str(v)), self.refresh_preview()))
+            sl.valueChanged.connect(lambda v, l=lbl: (l.setText(str(v)), self.refresh_preview(fast=True)))
+            sl.sliderReleased.connect(lambda: self.refresh_preview(fast=False))
         b_save.clicked.connect(self.save_bin)
         b_gdb.clicked.connect(self.install_gdb)
         b_use.clicked.connect(self.use_in_tab)
@@ -273,23 +305,24 @@ class FaceMakerDialog(QDialog):
         except Exception as e:
             self.status.setText("Bake failed: %s" % e)
 
-    def refresh_preview(self):
+    def refresh_preview(self, fast=False):
         if self.baked is None or self.show_orig.isChecked():
             parts = [self.template_part]
         else:
             tex = self.baked.composite_image(self.colour_settings())
-            parts = [(self.baked.meshes, tex)]
+            meshes = self.baked.preview_meshes(self.s_shape.value() / 100.0)
+            parts = [(meshes, tex)]
         if self.hair_part is not None:
             parts.append(self.hair_part)
         self.preview.parts = parts
-        self.preview.draw()
+        self.preview.draw(fast=fast)
 
     def _build(self):
         if self.baked is None:
             QMessageBox.warning(self, "Face Generator", "Load a portrait photo first.")
             return None
         try:
-            return self.baked.build_bin(self.colour_settings())
+            return self.baked.build_bin(self.colour_settings(), shape_fit=self.s_shape.value() / 100.0)
         except Exception as e:
             QMessageBox.warning(self, "Face Generator", "Could not build face .bin: %s" % e)
             return None
