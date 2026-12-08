@@ -1,10 +1,11 @@
 """Faces tab: look at the faces and hair of kitserver (GDB\\faces), of the game's own .img files and of loose .bin."""
 
 import os
+import struct
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QProgressDialog, QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
 from . import afs, faces13, gamefiles, gdb13
@@ -42,15 +43,21 @@ class FacesTab(QWidget):
         super().__init__()
         self.main = main
         self.face = self.hair = None                 # raw .bin bytes
+        self.hair_source = None                      # "gdb", "game" or "file": never mix two sources
+        self.face_source = None
+        self.rows = []
 
         self.gdb_list, self.game_list = QListWidget(), QListWidget()
         self.filter = QLineEdit(placeholderText="filter by player name or id")
         b_gdb = QPushButton("Read kitserver faces")
         b_scan = QPushButton("Scan the game's .img files (a few minutes)")
         b_open = QPushButton("Open a face/hair .bin...")
+        self.kind = QComboBox()
+        self.kind.addItem("Faces (each with its hair)", "face")
+        self.kind.addItem("Hair only", "hair")
         self.source = QTabWidget()
         for title, widgets in (("Kitserver (GDB)", (b_gdb, self.filter, self.gdb_list)),
-                               ("Game files (.img)", (b_scan, self.game_list))):
+                               ("Game files (.img)", (b_scan, self.kind, self.game_list))):
             page = QWidget()
             v = QVBoxLayout(page)
             for w in widgets:
@@ -85,6 +92,7 @@ class FacesTab(QWidget):
         b_hair.clicked.connect(lambda: self.save(self.hair, "hair.bin"))
         b_clear.clicked.connect(self.clear)
         self.filter.textChanged.connect(self.apply_filter)
+        self.kind.currentIndexChanged.connect(lambda _: self.fill_game(self.rows))
         self.gdb_list.currentItemChanged.connect(self.gdb_chosen)
         self.game_list.currentItemChanged.connect(self.game_chosen)
         self.head.draw()
@@ -125,9 +133,10 @@ class FacesTab(QWidget):
             it.setHidden(text not in it.text().lower())
 
     def fill_game(self, rows):
+        self.rows = rows
         self.game_list.clear()
         for img, n, kind, _, _ in rows:
-            if kind != "model":
+            if kind == self.kind.currentData():
                 it = QListWidgetItem("%s  #%d  %s" % (img, n, kind))
                 it.setData(Qt.UserRole, (img, n, kind))
                 self.game_list.addItem(it)
@@ -164,6 +173,7 @@ class FacesTab(QWidget):
         face, hair = it.data(Qt.UserRole)
         try:
             self.face = self.hair = None
+            self.face_source = self.hair_source = "gdb"
             for path, attr in ((face, "face"), (hair, "hair")):
                 if path:
                     with open(path, "rb") as f:
@@ -172,24 +182,42 @@ class FacesTab(QWidget):
             self.info.setText(str(e))
         self.show_head()
 
+    def game_entry(self, game, img, n):
+        """(bytes, afs2fs file that replaces the entry or None)."""
+        ks = afs.kitserver_dir(game)
+        path = afs.afs2fs_file(afs.afs2fs_roots(ks), img, n) if ks else None
+        if path:
+            with open(path, "rb") as f:
+                return f.read(), path
+        return afs.read_img_entry(os.path.join(game, "img", img), n), None
+
+    def put(self, kind, data, source):
+        """Sets the face or the hair; the other one stays only if it came from the same source."""
+        other = "hair" if kind == "face" else "face"
+        if getattr(self, other + "_source") != source:
+            setattr(self, other, None)
+        setattr(self, kind, data)
+        setattr(self, kind + "_source", source)
+
     def game_chosen(self, it, _=None):
         game = self.game()
         if it is None or game is None:
             return
         img, n, kind = it.data(Qt.UserRole)
-        ks = afs.kitserver_dir(game)
-        path = afs.afs2fs_file(afs.afs2fs_roots(ks), img, n) if ks else None
+        notes = []
         try:
+            data, path = self.game_entry(game, img, n)
+            self.put(kind, data, "game")
             if path:
-                with open(path, "rb") as f:
-                    data = f.read()
-            else:
-                data = afs.read_img_entry(os.path.join(game, "img", img), n)
-        except (OSError, ValueError) as e:
+                notes.append("Replaced by %s." % path)
+            hair = faces13.paired_hair(img, n) if kind == "face" else None
+            if hair is not None:
+                self.put("hair", self.game_entry(game, img, hair)[0], "game")
+                notes.append("Hair: %s #%d (paired by order)." % (img, hair))
+        except (OSError, ValueError, struct.error) as e:
             self.info.setText(str(e))
             return
-        setattr(self, kind, data)
-        self.show_head("Replaced by %s." % path if path else "")
+        self.show_head(" ".join(notes))
 
     def open_bin(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Face and/or hair", self.main.gdb_field.text(), "BIN (*.bin)")
@@ -197,7 +225,7 @@ class FacesTab(QWidget):
             with open(p, "rb") as f:
                 data = f.read()
             got = faces13._peek(data[:4096])
-            setattr(self, "hair" if got and got[0] == "hair" else "face", data)
+            self.put("hair" if got and got[0] == "hair" else "face", data, "file")
         if files:
             self.show_head()
 

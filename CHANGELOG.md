@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.23
+
+- Faces: the game's faces with a relief texture (4 parts) now open; the eyes are no longer covered.
+- Faces: a game face brings its own hair, and hair from another source is no longer left on it.
+- Faces: choose between the lists of faces and of hair.
+
 ## 0.0.22
 
 - New Faces tab: 3D view of the faces and hair of kitserver (GDB\faces), of loose .bin files and of the game's own

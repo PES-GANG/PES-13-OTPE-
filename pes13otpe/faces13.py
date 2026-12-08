@@ -1,6 +1,7 @@
 """PES 2013 face / hair .bin (kitserver GDB\\faces, same container as the game's own): read and draw.
 
-WESYS container with 3 items: KTMDL model (near), KTMDL model (far), WE00 holding a DDS texture
+WESYS container: KTMDL model (near), KTMDL model (far), WE00 holding a DDS colour texture, and in many of the
+game's faces a fourth item, a relief texture (not drawn)
 (pes-2013-conocimietnos doc 28). Models are triangle strips; position is float3 at 0, the first UV has usage 0x16.
 """
 
@@ -51,9 +52,14 @@ def load(data):
     try:
         items = afs.Container(afs.unpack_entry(data)[0]).items
         tex = items[2][1]
-        if len(items) != 3 or tex[:4] != b"WE00" or tex[16:20] != b"DDS ":
+        if len(items) < 3 or tex[:4] != b"WE00" or tex[16:20] != b"DDS ":
             raise FaceError("not a PES 2013 face/hair file")
-        return model_meshes(items[0][1]), Image.open(io.BytesIO(tex[16:])).convert("RGBA")
+        meshes = model_meshes(items[0][1])
+        if struct.unpack_from("<I", items[0][1], 0x18)[0] == FACE_BONES:
+            # the small layer in front of the eyes has its own material: drawn with the skin it hides them
+            meshes = [m for m in meshes
+                      if not (len(m[0]) < 100 and m[1][:, 0].min() > 0.55 and m[1][:, 1].max() < 0.2)]
+        return meshes, Image.open(io.BytesIO(tex[16:])).convert("RGBA")
     except FaceError:
         raise
     except Exception as e:                          # a damaged or foreign file
@@ -62,6 +68,15 @@ def load(data):
 
 FACE_BONES, HAIR_BONES = 29, 3        # seen in kitserver's example face and hair
 INDEX = "OTPE-faces-index.txt"
+# dt0c.img holds 2000 faces (131-2130) and 2000 hairs (4206-6205): taken as pairs in the same order
+FACE_FIRST, HAIR_FIRST, PAIRS = 131, 4206, 2000
+
+
+def paired_hair(img, n):
+    """The hair entry that goes with a face entry of the game, or None."""
+    if img == "dt0c.img" and FACE_FIRST <= n < FACE_FIRST + PAIRS:
+        return n - FACE_FIRST + HAIR_FIRST
+    return None
 
 
 def _peek(raw):
