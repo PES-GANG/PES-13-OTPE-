@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.20
+- **Fixed: stolen kits had the Premier League badge in the numbers.** They were copied from kitserver's example kit
+  (Arsenal). Each stolen kit now gets its own plain `numbers.png` and `font.png`, light or dark to suit the shirt.
+- Kit maker: *Fix stolen kits' numbers* repairs the kits already stolen.
+
 ## 0.0.19
 - **Fixed: emblems of unlicensed teams did not show in the game** (WE League, PES League, ...). Their emblem is
   `emblem_8080_<id>_f`; the OTPE added an `_r` one that the game never reads. Stealing the emblem again fixes it.

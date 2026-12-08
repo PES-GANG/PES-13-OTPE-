@@ -134,6 +134,31 @@ def system_fonts(extra_dirs=()):
     return dict(sorted(out.items(), key=lambda kv: kv[0].lower()))
 
 
+def default_font():
+    """A plain bold font of this computer, or None (Pillow's own)."""
+    d = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    for p in (os.path.join(d, "arialbd.ttf"), os.path.join(d, "bahnschrift.ttf"),
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def contrast(rgb):
+    """(fill, outline) readable on a cloth of this colour."""
+    light = (299 * rgb[0] + 587 * rgb[1] + 114 * rgb[2]) / 1000.0 > 150
+    white, black = (255, 255, 255), (20, 20, 20)
+    return (black, white) if light else (white, black)
+
+
+def plain_set(shirt, shorts, font_path=None):
+    """(numbers.png, font.png) with no badges, in colours that show on the shirt and the shorts."""
+    font_path = font_path or default_font()
+    top = contrast(shirt)
+    numbers = render_numbers(font_path, {"back": top, "front": top, "shorts": contrast(shorts)})
+    return numbers, render_font(font_path, top[0], top[1])
+
+
 # ------------------------------------------------------------------ config.txt
 def parse_config(text):
     out = {}

@@ -250,12 +250,48 @@ def uni_dir(gdb):
 
 
 def _template(uni):
-    """A kit folder of the GDB with config.txt, font.png and numbers.png (to copy fonts/numbers/settings)."""
+    """A kit folder of the GDB with config.txt, font.png and numbers.png (to copy the settings)."""
     for root, dirs, files in os.walk(uni):
         low = {f.lower(): f for f in files}
         if "config.txt" in low and "font.png" in low and "numbers.png" in low:
             return root, low
     return None, None
+
+
+def fix_numbers(uni, stamp=None):
+    """Kits stolen before 0.0.20 carry a copy of another kit's numbers.png (kitserver's Arsenal, with the Premier
+    League badge). Those copies in uni\\OTPE get plain numbers and letters; edited ones are left alone.
+    Returns the folders changed."""
+    from . import kitmaker
+
+    stamp = stamp or time.strftime("%Y%m%d-%H%M%S")
+    mine = os.path.join(uni, "OTPE")
+    others = set()
+    for root, _, files in os.walk(uni):
+        if not (root + os.sep).startswith(mine + os.sep) and "numbers.png" in files:
+            with open(os.path.join(root, "numbers.png"), "rb") as f:
+                others.add(f.read())
+    done = []
+    for root, _, files in os.walk(mine):
+        if "numbers.png" not in files or "config.txt" not in files:
+            continue
+        with open(os.path.join(root, "numbers.png"), "rb") as f:
+            if f.read() not in others:
+                continue
+        with open(os.path.join(root, "config.txt"), "rb") as f:
+            cfg = kitmaker.parse_config(f.read().decode("utf-8-sig", "replace"))
+        col = []
+        for key in ("main.color", "shorts.color"):
+            h = cfg.get(key, "")
+            col.append(tuple(int(h[i:i + 2], 16) for i in (0, 2, 4)) if re.match(r"[0-9A-Fa-f]{6}$", h)
+                       else (128, 128, 128))
+        for name, img in zip(("numbers.png", "font.png"), kitmaker.plain_set(*col)):
+            p = os.path.join(root, name)
+            if os.path.isfile(p):
+                shutil.copyfile(p, "%s.bak-%s" % (p, stamp))
+            img.save(p)
+        done.append(os.path.relpath(root, uni))
+    return done
 
 
 def _hex(c):
@@ -283,6 +319,8 @@ def _config(template_text, label, col):
 
 def steal_kits(files, fl_team, team, gdb, stamp=None):
     """Converts FL's kits and installs them for team.id in the GDB. Returns report lines."""
+    from . import kitmaker      # kitmaker imports this module
+
     stamp = stamp or time.strftime("%Y%m%d-%H%M%S")
     uni = uni_dir(gdb) if gdb else None
     if uni is None:
@@ -309,21 +347,22 @@ def steal_kits(files, fl_team, team, gdb, stamp=None):
             shutil.copytree(d, d + ".bak-" + stamp)
         os.makedirs(d, exist_ok=True)
         kit.save(os.path.join(d, "kit.png"))
+        # own numbers and letters: the ones of another kit can carry its league's badge (the Premier League lion)
+        col = colours(kit)
+        numbers, font = kitmaker.plain_set(col["main"], col["shorts"])
+        numbers.save(os.path.join(d, "numbers.png"))
+        font.save(os.path.join(d, "font.png"))
         text = None
         if tdir:
-            for n in ("font.png", "numbers.png"):
-                shutil.copyfile(os.path.join(tdir, tfiles[n]), os.path.join(d, n))
             with open(os.path.join(tdir, tfiles["config.txt"]), "rb") as f:
                 text = f.read().decode("utf-8-sig", "replace")
         with open(os.path.join(d, "config.txt"), "w", encoding="utf-8", newline="") as f:
-            f.write(_config(text, "%s %s" % (fl_team.name, k.label), colours(kit)))
+            f.write(_config(text, "%s %s" % (fl_team.name, k.label), col))
         done.append(slot)
     if done:
         _map_team(uni, team.id, rel, stamp)
     rep = ["  Kits: %s installed in GDB\\uni\\%s (map.txt: %d)." % ("/".join(done) or "none", rel, team.id)
            if done else "  Kits: none converted."]
-    if done and not tdir:
-        rep.append("  Kits: no kit in the GDB to copy font.png/numbers.png from: copy them into each folder.")
     if problems:
         rep.append("  Kits skipped: " + "; ".join(problems) + ".")
     return rep
