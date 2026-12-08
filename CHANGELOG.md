@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.29
+
+- **Fixed dark polygon blotches in 3D head preview**: corrected triangle-strip alternating winding order when computing smooth normals for warped `KTMDL` meshes.
+- **Fixed photo projection distortion on 3/4 and frontal portraits**: replaced the unconstrained 3D affine matrix with a rigid 3D weak-perspective camera (yaw/pitch/roll + uniform scale + damped 2D residual), added 3D + 2D face-oval masking and green/blue background rejection so jerseys and backgrounds never bleed onto the skin.
+- **Fixed white Edit Mode hair in Face Maker**: `dt0d.img` grayscale Edit Mode hairs are now tinted with the player's actual RGB hair colour from `EDIT.bin`.
+
 ## 0.0.28
 
 - Faces: removed the procedural stand-in eyes from the 3D head renderer.

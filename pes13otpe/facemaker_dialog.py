@@ -368,9 +368,25 @@ class FaceMakerPanel(QWidget):
         src = self._source_of(k)
         face_bin, hair_bin, note = self._load_player_template(src, pid)
         if face_bin:
-            self.set_template(face_bin, hair_bin, pid=str(pid), name=name, note=note)
+            self.set_template(face_bin, hair_bin, pid=str(pid), name=name, note=note, hair_rgb=self._player_hair_rgb(src, pid))
         else:
             self.status.setText("Selected %s (ID %d). %s" % (name, pid, note))
+
+    @staticmethod
+    def _player_hair_rgb(src, pid):
+        """Read Edit Mode hair RGB (0..255) from player record bytes 174/178/180 (doc 02), or None for preset hair."""
+        try:
+            a = src.padr(pid)
+            if (src.data[a + 167] >> 6) & 1:
+                return None                          # preset hair already carries its own colour texture
+            r = ((struct.unpack_from("<H", src.data, a + 174)[0] >> 7) & 63) * 255 // 63
+            g = ((struct.unpack_from("<H", src.data, a + 178)[0] >> 3) & 63) * 255 // 63
+            b = ((struct.unpack_from("<H", src.data, a + 180)[0] >> 4) & 63) * 255 // 63
+            if r == g == b == 0:
+                return (38, 30, 24)
+            return (r, g, b)
+        except Exception:
+            return None
 
     def _load_player_template(self, src, pid):
         """Load the best available 3D template face + hair for `pid` (GDB -> preset dt0c/dt0f -> dt0c #131 base)."""
@@ -430,7 +446,7 @@ class FaceMakerPanel(QWidget):
 
         return face_bin, hair_bin, " ".join(notes)
 
-    def set_template(self, face_bin, hair_bin=None, pid=None, name=None, note=""):
+    def set_template(self, face_bin, hair_bin=None, pid=None, name=None, note="", hair_rgb=None):
         """Set the 3D template head (and optional hair) and re-bake if a photo is already loaded."""
         try:
             self.template_part = faces13.load(face_bin)
@@ -440,7 +456,16 @@ class FaceMakerPanel(QWidget):
         self.template_bin = face_bin
         self.hair_bin = hair_bin
         try:
-            self.hair_part = faces13.load(hair_bin) if hair_bin else None
+            if hair_bin:
+                hm, ht = faces13.load(hair_bin)
+                if hair_rgb is not None:
+                    arr = np.asarray(ht, np.float32).copy()
+                    tint = np.array(hair_rgb, np.float32) / 220.0
+                    arr[:, :, :3] = np.clip(arr[:, :, :3] * tint[None, None, :], 0, 255)
+                    ht = Image.fromarray(arr.astype(np.uint8), "RGBA")
+                self.hair_part = (hm, ht)
+            else:
+                self.hair_part = None
         except faces13.FaceError:
             self.hair_part = None
         if pid is not None:

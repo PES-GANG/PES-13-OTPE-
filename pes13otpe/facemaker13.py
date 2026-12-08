@@ -196,49 +196,107 @@ def detect_photo_landmarks(pil_img):
 # ------------------------------------------------------------------ 3D projection & UV baking
 
 def _fit_projection(xyz_lm, photo_lm):
-    """Fit 3D -> 2D camera projection + regularized thin-plate-spline residual in pure numpy."""
+    """Fit a rigid 3D weak-perspective camera (yaw, pitch, roll, uniform scale, 2D translation)
+    from 3D template landmarks to 2D photo landmarks.
+    Unlike an unconstrained 3D affine matrix (which explodes along Z for near-planar face landmarks),
+    an orthonormal 3D rotation is 100% stable for frontal and 3/4 portrait photos."""
     xyz = np.asarray(xyz_lm, np.float64)
     obs = np.asarray(photo_lm, np.float64)
-    centre = xyz.mean(axis=0)
-    scale = max(float(np.ptp(xyz[:, 0])), 1e-4)
-    xn = (xyz - centre) / scale
-    design = np.column_stack([xn, np.ones(len(xn))])
-    # Ridge-regularized least squares for numerical stability with 7 landmarks
-    reg = np.diag([1e-4, 1e-4, 1e-3, 0.0])
-    mat = np.linalg.solve(design.T @ design + reg, design.T @ obs)
-    residual = obs - design @ mat
+    c3 = xyz.mean(axis=0)
+    p3 = xyz - c3
 
-    # Thin-plate spline RBF residual in 3D: phi(r) = r
-    diff = xn[:, None, :] - xn[None, :, :]
-    r = np.linalg.norm(diff, axis=-1)
+    def rot_mat(yaw, pitch, roll):
+        cy, sy = np.cos(yaw), np.sin(yaw)
+        cp, sp = np.cos(pitch), np.sin(pitch)
+        cr, sr = np.cos(roll), np.sin(roll)
+        ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
+        rx = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]])
+        rz = np.array([[cr, -sr, 0], [sr, cr, 0], [0, 0, 1]])
+        return rz @ rx @ ry
+
+    def fit_st(angles):
+        R = rot_mat(*angles)
+        q = p3 @ R.T
+        # Screen coords: +x right, -y down
+        u0 = np.column_stack([q[:, 0], -q[:, 1]])
+        cu, co = u0.mean(axis=0), obs.mean(axis=0)
+        du, do = u0 - cu, obs - co
+        denom = max(float(np.sum(du * du)), 1e-9)
+        s = max(float(np.sum(du * do)) / denom, 1.0)
+        t = co - s * cu
+        err = obs - (s * u0 + t)
+        # Weight eyes, nose, mouth higher than forehead/chin
+        w = np.array([2.0, 2.0, 2.0, 1.5, 1.5, 0.8, 0.8])[:len(obs), None]
+        return float(np.sum(w * err * err)), R, s, t
+
+    # Coarse grid search over yaw (-35..+35 deg), pitch (-20..+20 deg), roll (-20..+20 deg)
+    best = (1e18, np.eye(3), 1000.0, obs.mean(axis=0))
+    best_ang = np.zeros(3)
+    for yd in range(-35, 36, 7):
+        for pd in range(-20, 21, 10):
+            for rd in (-15, -5, 0, 5, 15):
+                ang = np.radians([yd, pd, rd])
+                res = fit_st(ang)
+                if res[0] < best[0]:
+                    best = res
+                    best_ang = ang
+
+    # Coordinate refinement down to 0.25 degrees
+    for step in (np.radians(4.0), np.radians(1.5), np.radians(0.5), np.radians(0.2)):
+        improved = True
+        while improved:
+            improved = False
+            for axis_i in range(3):
+                for sgn in (-1.0, 1.0):
+                    cand = best_ang.copy()
+                    cand[axis_i] += sgn * step
+                    res = fit_st(cand)
+                    if res[0] < best[0]:
+                        best = res
+                        best_ang = cand
+                        improved = True
+
+    _, R, s, t = best
+    # Camera viewing direction in model space (+z in camera space -> R[2] in model space)
+    axis = R[2].astype(np.float64)
+    axis /= max(np.linalg.norm(axis), 1e-9)
+    if axis[2] < 0:
+        axis = -axis
+
+    # Small damped 2D residual correction (strictly clamped to avoid warping outside the face)
+    q_lm = p3 @ R.T
+    base_lm = s * np.column_stack([q_lm[:, 0], -q_lm[:, 1]]) + t
+    face_px = max(float(np.linalg.norm(obs[1] - obs[0])), 20.0)
+    residual = np.clip(obs - base_lm, -face_px * 0.14, face_px * 0.14)
+    xn = np.column_stack([q_lm[:, 0], -q_lm[:, 1]]) / max(float(np.ptp(q_lm[:, 0])), 0.04)
     k = len(xn)
-    A = np.zeros((k + 4, k + 4), np.float64)
-    A[:k, :k] = r + np.eye(k) * 0.03
-    A[:k, k:k + 3] = xn
-    A[:k, k + 3] = 1.0
-    A[k:k + 3, :k] = xn.T
-    A[k + 3, :k] = 1.0
-    rhs = np.zeros((k + 4, 2), np.float64)
+    r = np.linalg.norm(xn[:, None, :] - xn[None, :, :], axis=-1)
+    A = np.zeros((k + 3, k + 3), np.float64)
+    A[:k, :k] = r + np.eye(k) * 0.25
+    A[:k, k:k + 2] = xn
+    A[:k, k + 2] = 1.0
+    A[k:k + 2, :k] = xn.T
+    A[k + 2, :k] = 1.0
+    rhs = np.zeros((k + 3, 2), np.float64)
     rhs[:k] = residual
     try:
         sol = np.linalg.solve(A, rhs)
         rbf_w, rbf_p = sol[:k], sol[k:]
     except np.linalg.LinAlgError:
-        rbf_w, rbf_p = np.zeros((k, 2)), np.zeros((4, 2))
-
-    # Camera viewing axis (+z toward viewer)
-    axis = -np.cross(mat[:3, 0], mat[:3, 1])
-    norm = np.linalg.norm(axis)
-    axis = (axis / norm) if norm > 1e-9 else np.array([0.0, 0.0, 1.0])
-    if axis[2] < 0:
-        axis = -axis
+        rbf_w, rbf_p = np.zeros((k, 2)), np.zeros((3, 2))
+    scale_2d = max(float(np.ptp(q_lm[:, 0])), 0.04)
 
     def project(pos):
-        a = (np.asarray(pos, np.float64) - centre) / scale
-        base = a @ mat[:3] + mat[3]
-        d = np.linalg.norm(a[:, None, :] - xn[None, :, :], axis=-1)
-        corr = d @ rbf_w + a @ rbf_p[:3] + rbf_p[3]
-        return (base + 0.65 * corr).astype(np.float32), (np.asarray(pos, np.float64) @ axis).astype(np.float32)
+        q = (np.asarray(pos, np.float64) - c3) @ R.T
+        base = s * np.column_stack([q[:, 0], -q[:, 1]]) + t
+        a2 = np.column_stack([q[:, 0], -q[:, 1]]) / scale_2d
+        d = np.linalg.norm(a2[:, None, :] - xn[None, :, :], axis=-1)
+        corr = d @ rbf_w + a2 @ rbf_p[:2] + rbf_p[2]
+        # Fade residual smoothly outside the central face so cheeks/jaw never distort
+        dist_c = np.linalg.norm(a2, axis=1, keepdims=True)
+        gate = np.exp(-0.5 * (dist_c / 1.1) ** 2)
+        corr = np.clip(corr, -face_px * 0.15, face_px * 0.15) * gate
+        return (base + 0.55 * corr).astype(np.float32), q[:, 2].astype(np.float32)
 
     return project, axis.astype(np.float32)
 
@@ -427,6 +485,7 @@ def bake_face(template_bin, photo_img, photo_lm):
         0.55 * eye_l + 0.45 * mouth_l + np.array([0.008, 0.005, 0.0]),
         0.50 * eye_r + 0.50 * nose + np.array([-0.006, -0.004, 0.0]),
         0.50 * eye_l + 0.50 * nose + np.array([0.006, -0.004, 0.0]),
+        0.50 * forehead + 0.50 * (0.5 * (eye_r + eye_l)),
     ], np.float32)
     donor_samples, desired_samples = [], []
     for c3 in cheek_3d:
@@ -436,7 +495,7 @@ def bake_face(template_bin, photo_img, photo_lm):
         donor_samples.append(native_rgba[uy, ux, :3])
         c2, _ = project(skin_pos[idx:idx + 1])
         cx, cy = int(np.clip(c2[0, 0], 0, pw - 1)), int(np.clip(c2[0, 1], 0, ph - 1))
-        patch = pic[max(0, cy - 3):min(ph, cy + 4), max(0, cx - 3):min(pw, cx + 4)]
+        patch = pic[max(0, cy - 4):min(ph, cy + 5), max(0, cx - 4):min(pw, cx + 5)]
         if patch.size:
             desired_samples.append(np.median(patch.reshape(-1, 3), axis=0))
     donor = np.median(donor_samples, axis=0).astype(np.float32) if donor_samples else np.array([185, 145, 120], np.float32)
@@ -450,7 +509,16 @@ def bake_face(template_bin, photo_img, photo_lm):
     forehead_y = float(forehead[1])
     chin_y = float(chin[1])
     face_cx = 0.5 * float(eye_r[0] + eye_l[0])
-    face_half_w = max(float(eye_l[0] - eye_r[0]) * 1.25, 0.065)
+    face_cy = 0.5 * (forehead_y + chin_y)
+    face_rx = max(float(eye_l[0] - eye_r[0]) * 1.18, 0.062)
+    face_ry = max(0.5 * (forehead_y - chin_y) * 1.08, 0.080)
+
+    # Photo-space elliptical mask & eye-hole exclusion so background/jersey/eyeballs never bleed onto skin
+    p_eye_mid = 0.5 * (photo_lm[0] + photo_lm[1])
+    p_eye_sep = max(float(np.linalg.norm(photo_lm[1] - photo_lm[0])), 16.0)
+    p_face_c = 0.5 * (photo_lm[5] + photo_lm[6])
+    p_rx = max(p_eye_sep * 1.25, 22.0)
+    p_ry = max(0.5 * float(np.linalg.norm(photo_lm[6] - photo_lm[5])) * 1.05, 28.0)
 
     uv_px = np.column_stack([skin_uv[:, 0] * tw, skin_uv[:, 1] * th])
     for tr in skin_tri:
@@ -473,8 +541,8 @@ def bake_face(template_bin, photo_img, photo_lm):
         n3 = b0[:, None] * normals[tr[0]] + b1[:, None] * normals[tr[1]] + b2[:, None] * normals[tr[2]]
         n3 /= np.maximum(np.linalg.norm(n3, axis=1, keepdims=True), 1e-9)
 
-        # Facing angle toward frontal camera
-        facing = np.clip((n3 @ axis) / 0.58, 0.0, 1.0)
+        # Facing angle toward fitted camera (require front-facing surfaces only)
+        facing = np.clip((n3 @ axis - 0.15) / 0.55, 0.0, 1.0)
         if not (facing > 0.05).any():
             continue
 
@@ -483,40 +551,59 @@ def bake_face(template_bin, photo_img, photo_lm):
 
         zx = np.clip(np.rint((p2[:, 0] - pmin[0]) * pscale).astype(int), 0, 255)
         zy = np.clip(np.rint((p2[:, 1] - pmin[1]) * pscale).astype(int), 0, 255)
-        visible = pz >= zmap[zy, zx] - 0.006
+        visible = pz >= zmap[zy, zx] - 0.016
         in_pic = (p2[:, 0] >= 1) & (p2[:, 0] < pw - 2) & (p2[:, 1] >= 1) & (p2[:, 1] < ph - 2)
         valid = visible & in_pic & (facing > 0.05)
         if not valid.any():
             continue
 
-        height = p3[valid, 1]
-        side = np.abs(p3[valid, 0] - face_cx)
-        forehead_w = np.clip((forehead_y + 0.014 - height) / 0.032, 0.0, 1.0)
-        jaw_w = np.clip((height - chin_y + 0.016) / 0.030, 0.0, 1.0)
-        side_w = np.clip((face_half_w - side) / 0.024, 0.0, 1.0)
-        factor = (facing[valid] ** 2) * forehead_w * jaw_w * side_w
+        # Smooth 3D face-oval mask (excludes ears, neck, back of scalp)
+        p3v = p3[valid]
+        oval_3d = np.hypot((p3v[:, 0] - face_cx) / face_rx, (p3v[:, 1] - face_cy) / face_ry)
+        oval_3d_w = np.clip((1.05 - oval_3d) / 0.25, 0.0, 1.0)
+        forehead_w = np.clip((forehead_y + 0.010 - p3v[:, 1]) / 0.026, 0.0, 1.0)
+        jaw_w = np.clip((p3v[:, 1] - chin_y + 0.012) / 0.026, 0.0, 1.0)
+        front_z_w = np.clip((p3v[:, 2] - 0.035) / 0.035, 0.0, 1.0)
+
+        # Photo-space oval mask (prevents sampling jersey or background)
+        p2v = p2[valid]
+        oval_2d = np.hypot((p2v[:, 0] - p_face_c[0]) / p_rx, (p2v[:, 1] - p_face_c[1]) / p_ry)
+        oval_2d_w = np.clip((1.05 - oval_2d) / 0.25, 0.0, 1.0)
+
+        factor = (facing[valid] ** 1.6) * oval_3d_w * oval_2d_w * forehead_w * jaw_w * front_z_w
         keep = factor > 0.015
         if not keep.any():
             continue
 
-        ix, iy = p2[valid][keep, 0], p2[valid][keep, 1]
+        ix, iy = p2v[keep, 0], p2v[keep, 1]
         px, py = ix.astype(int), iy.astype(int)
         dx, dy = (ix - px)[:, None], (iy - py)[:, None]
         rgb = (1 - dy) * ((1 - dx) * pic[py, px] + dx * pic[py, px + 1]) + dy * ((1 - dx) * pic[py + 1, px] + dx * pic[py + 1, px + 1])
 
+        # Soft chroma rejection for non-skin outliers (e.g. green jersey / bright background near jaw edge)
+        # Allow dark eyebrows/beard/lips (low luminance) while rejecting saturated green/blue/cyan/white background
+        r_c, g_c, b_c = rgb[:, 0], rgb[:, 1], rgb[:, 2]
+        green_excess = np.clip((g_c - np.maximum(r_c, b_c) - 8.0) / 18.0, 0.0, 1.0)
+        blue_excess = np.clip((b_c - r_c - 15.0) / 22.0, 0.0, 1.0)
+        chroma_ok = (1.0 - green_excess) * (1.0 - blue_excess)
+
+        f_keep = factor[keep] * chroma_ok
+        good = f_keep > 0.015
+        if not good.any():
+            continue
+
         rr, cc = np.nonzero(m)
-        yy = rr[valid][keep] + y0
-        xx = cc[valid][keep] + x0
-        f_keep = factor[keep]
-        sums[yy, xx] += rgb * f_keep[:, None]
-        weights[yy, xx] += f_keep
+        yy = rr[valid][keep][good] + y0
+        xx = cc[valid][keep][good] + x0
+        sums[yy, xx] += rgb[good] * f_keep[good, None]
+        weights[yy, xx] += f_keep[good]
 
         fade = np.minimum.reduce([
-            facing[valid],
-            np.clip((forehead_y + 0.014 - height) / 0.055, 0.0, 1.0),
-            np.clip((height - chin_y + 0.016) / 0.055, 0.0, 1.0),
-            np.clip((face_half_w - side) / 0.038, 0.0, 1.0),
-        ])[keep]
+            facing[valid][keep],
+            np.clip((1.02 - oval_3d[keep]) / 0.38, 0.0, 1.0),
+            np.clip((forehead_y + 0.010 - p3v[keep, 1]) / 0.045, 0.0, 1.0),
+            np.clip((p3v[keep, 1] - chin_y + 0.012) / 0.045, 0.0, 1.0),
+        ])[good] * chroma_ok[good]
         soft_edge[yy, xx] = np.maximum(soft_edge[yy, xx], fade * fade * (3.0 - 2.0 * fade))
 
     valid_px = weights > 0.015

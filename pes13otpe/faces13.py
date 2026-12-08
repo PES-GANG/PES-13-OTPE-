@@ -21,7 +21,7 @@ class FaceError(ValueError):
 
 
 def _compute_normals(pos, tri):
-    """Smooth welded vertex normals when a KTMDL mesh lacks explicit normal attributes."""
+    """Smooth welded outward vertex normals for a triangle mesh."""
     _, weld = np.unique(np.round(pos, 5), axis=0, return_inverse=True)
     nrm = np.zeros((int(weld.max()) + 1, 3), np.float32)
     t = pos[tri]
@@ -29,7 +29,12 @@ def _compute_normals(pos, tri):
     for c in tri.T:
         np.add.at(nrm, weld[c], area)
     nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-8)
-    return nrm[weld]
+    out = nrm[weld]
+    # Ensure normals point outward from the mesh centroid (handles CW vs CCW strip polarity)
+    radial = pos - pos.mean(axis=0, keepdims=True)
+    if float(np.sum(out * radial)) < 0.0:
+        out = -out
+    return out
 
 
 def model_meshes(b):
@@ -55,6 +60,8 @@ def model_meshes(b):
         if len(s) < 3:
             continue
         tri = np.stack([s[:-2], s[1:-1], s[2:]], 1)
+        # Triangle strips alternate winding on every odd triangle: swap (v1, v2) so all normals point outward
+        tri[1::2, 1:] = tri[1::2, :0:-1]
         tri = tri[(tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])]
         if len(tri) == 0:
             continue
