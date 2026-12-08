@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, 
                                QTabWidget, QVBoxLayout, QWidget)
 
 from . import __version__, afs, assets, gamefiles, editbin as E, fl, flkits, kit13, league, libertadores, pesleague, steal, teamio
+from .faces_tab import FacesTab
 from .kits_tab import KitsTab
 from .league_dialog import LeagueDialog, load_logo
 
@@ -97,7 +98,7 @@ class Main(QMainWindow):
         tabs = QTabWidget()
         tabs.addTab(self.squads_tab(), "Stealer")
         tabs.addTab(self.kits_tab(), "Kits")
-        tabs.addTab(self.roadmap("Faces — later (PES 2013 face/hair .bin for kitserver fserv)."), "Faces")
+        tabs.addTab(FacesTab(self), "Faces")
 
         w = QWidget()
         v = QVBoxLayout(w)
@@ -129,15 +130,6 @@ class Main(QMainWindow):
             kit13.uv_test_kit().save(f)
             self.status.setText("Saved %s (1024×512, 8-bit like the game's kits)." % f)
 
-    @staticmethod
-    def roadmap(text):
-        w = QLabel(text)
-        w.setWordWrap(True)
-        w.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        w.setMargin(16)
-        return w
-
-    # ------------------------------------------------------------ Squads tab
     def squads_tab(self):
         self.source = QComboBox()
         self.source.addItems(["SP Football Life 2027", "Other folder (game)...", "FL Mod Studio tables..."])

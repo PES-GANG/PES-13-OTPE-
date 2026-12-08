@@ -15,6 +15,34 @@ def faces_map(gdb):
     return None
 
 
+def read_faces(gdb):
+    """[(player id, face path or "", hair path or "")] of faces/map.txt, paths absolute."""
+    path = faces_map(gdb)
+    if path is None:
+        return []
+    base, out = os.path.dirname(path), []
+    with open(path, "rb") as f:
+        text = f.read().decode("utf-8-sig", "replace")
+    for ln in text.splitlines():
+        if not _LINE.match(ln):
+            continue
+        fields, quoted, cur = [], False, ""
+        for ch in ln:
+            if ch == '"':
+                quoted = not quoted
+            elif ch == "#" and not quoted:
+                break
+            elif ch == "," and not quoted:
+                fields.append(cur.strip())
+                cur = ""
+            else:
+                cur += ch
+        fields = (fields + [cur.strip(), "", ""])[:3]
+        files = [os.path.join(base, *x.replace("\\", "/").split("/")) if x else "" for x in fields[1:]]
+        out.append((int(fields[0], 0), files[0], files[1]))
+    return out
+
+
 def comment_faces(gdb, ids, stamp):
     """Comments out (never deletes) the lines of these player ids; keeps encoding/BOM; backup first."""
     path = faces_map(gdb)

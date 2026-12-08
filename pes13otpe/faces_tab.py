@@ -1,0 +1,226 @@
+"""Faces tab: look at the faces and hair of kitserver (GDB\\faces), of the game's own .img files and of loose .bin."""
+
+import os
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+                               QProgressDialog, QPushButton, QTabWidget, QVBoxLayout, QWidget)
+
+from . import afs, faces13, gamefiles, gdb13
+
+
+class Head(QLabel):
+    """The head, turned by dragging."""
+
+    def __init__(self):
+        super().__init__()
+        self.parts, self.yaw, self.last = [], 20.0, None
+        self.setFixedSize(480, 480)
+        self.setAlignment(Qt.AlignCenter)
+
+    def draw(self):
+        if not self.parts:
+            self.setText("Choose a face")
+            return
+        im = faces13.render(self.parts, self.yaw, 480)
+        q = QImage(im.tobytes(), im.width, im.height, im.width * 3, QImage.Format_RGB888)
+        self.setPixmap(QPixmap.fromImage(q.copy()))
+
+    def mousePressEvent(self, e):
+        self.last = e.position().x()
+
+    def mouseMoveEvent(self, e):
+        if self.last is not None:
+            self.yaw += (e.position().x() - self.last) * 0.6
+            self.last = e.position().x()
+            self.draw()
+
+
+class FacesTab(QWidget):
+    def __init__(self, main):
+        super().__init__()
+        self.main = main
+        self.face = self.hair = None                 # raw .bin bytes
+
+        self.gdb_list, self.game_list = QListWidget(), QListWidget()
+        self.filter = QLineEdit(placeholderText="filter by player name or id")
+        b_gdb = QPushButton("Read kitserver faces")
+        b_scan = QPushButton("Scan the game's .img files (a few minutes)")
+        b_open = QPushButton("Open a face/hair .bin...")
+        self.source = QTabWidget()
+        for title, widgets in (("Kitserver (GDB)", (b_gdb, self.filter, self.gdb_list)),
+                               ("Game files (.img)", (b_scan, self.game_list))):
+            page = QWidget()
+            v = QVBoxLayout(page)
+            for w in widgets:
+                v.addWidget(w)
+            self.source.addTab(page, title)
+        left = QVBoxLayout()
+        left.addWidget(self.source, 1)
+        left.addWidget(b_open)
+
+        self.head = Head()
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        b_face, b_hair, b_clear = (QPushButton("Save this face .bin..."), QPushButton("Save this hair .bin..."),
+                                   QPushButton("Clear"))
+        row = QHBoxLayout()
+        for b in (b_face, b_hair, b_clear):
+            row.addWidget(b)
+        right = QVBoxLayout()
+        right.addWidget(self.head, 0, Qt.AlignHCenter)
+        right.addWidget(QLabel("Drag to turn. Eyes are drawn plain (the game has them apart)."), 0, Qt.AlignHCenter)
+        right.addLayout(row)
+        right.addWidget(self.info)
+        right.addStretch(1)
+        h = QHBoxLayout(self)
+        h.addLayout(left, 1)
+        h.addLayout(right, 1)
+
+        b_gdb.clicked.connect(self.fill_gdb)
+        b_scan.clicked.connect(self.scan)
+        b_open.clicked.connect(self.open_bin)
+        b_face.clicked.connect(lambda: self.save(self.face, "face.bin"))
+        b_hair.clicked.connect(lambda: self.save(self.hair, "hair.bin"))
+        b_clear.clicked.connect(self.clear)
+        self.filter.textChanged.connect(self.apply_filter)
+        self.gdb_list.currentItemChanged.connect(self.gdb_chosen)
+        self.game_list.currentItemChanged.connect(self.game_chosen)
+        self.head.draw()
+
+    # ------------------------------------------------------------ sources
+    def game(self):
+        return gamefiles.game_dir(self.main.gdb_field.text())
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        folder = self.main.gdb_field.text()
+        if folder != getattr(self, "seen", None):
+            self.seen = folder
+            self.fill_gdb()
+            self.fill_game(faces13.read_index(self.game()) if self.game() else [])
+
+    def player_name(self, pid):
+        try:
+            return self.main.eb.player_name(pid) or "?"
+        except Exception:                            # no EDIT.bin open, or an id it does not have
+            return "?"
+
+    def fill_gdb(self):
+        self.gdb_list.clear()
+        folder = self.main.gdb_field.text()
+        for pid, face, hair in gdb13.read_faces(folder) if folder else []:
+            name = os.path.basename(os.path.dirname(face or hair))
+            it = QListWidgetItem("%d  %s  (%s)" % (pid, self.player_name(pid), name))
+            it.setData(Qt.UserRole, (face, hair))
+            self.gdb_list.addItem(it)
+        self.apply_filter()
+        self.info.setText("%d players with a face in GDB\\faces\\map.txt." % self.gdb_list.count())
+
+    def apply_filter(self):
+        text = self.filter.text().lower()
+        for i in range(self.gdb_list.count()):
+            it = self.gdb_list.item(i)
+            it.setHidden(text not in it.text().lower())
+
+    def fill_game(self, rows):
+        self.game_list.clear()
+        for img, n, kind, _, _ in rows:
+            if kind != "model":
+                it = QListWidgetItem("%s  #%d  %s" % (img, n, kind))
+                it.setData(Qt.UserRole, (img, n, kind))
+                self.game_list.addItem(it)
+
+    def scan(self):
+        game = self.game()
+        if game is None:
+            QMessageBox.warning(self, "Faces", "Choose the PES 2013 folder at the top first.")
+            return
+        dlg = QProgressDialog("Looking for faces and hair...", "Stop", 0, 100, self)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+
+        def progress(done, total):
+            dlg.setValue(done * 100 // max(total, 1))
+            return not dlg.wasCanceled()
+        try:
+            rows = faces13.scan(game, progress)
+        except OSError as e:
+            dlg.close()
+            QMessageBox.warning(self, "Faces", str(e))
+            return
+        dlg.close()
+        self.fill_game(rows)
+        kinds = [r[2] for r in rows]
+        self.info.setText("%d faces, %d hairs, %d other models. List saved in %s."
+                          % (kinds.count("face"), kinds.count("hair"), kinds.count("model"),
+                             os.path.join(game, faces13.INDEX)))
+
+    # ------------------------------------------------------------ choosing
+    def gdb_chosen(self, it, _=None):
+        if it is None:
+            return
+        face, hair = it.data(Qt.UserRole)
+        try:
+            self.face = self.hair = None
+            for path, attr in ((face, "face"), (hair, "hair")):
+                if path:
+                    with open(path, "rb") as f:
+                        setattr(self, attr, f.read())
+        except OSError as e:
+            self.info.setText(str(e))
+        self.show_head()
+
+    def game_chosen(self, it, _=None):
+        game = self.game()
+        if it is None or game is None:
+            return
+        img, n, kind = it.data(Qt.UserRole)
+        ks = afs.kitserver_dir(game)
+        path = afs.afs2fs_file(afs.afs2fs_roots(ks), img, n) if ks else None
+        try:
+            if path:
+                with open(path, "rb") as f:
+                    data = f.read()
+            else:
+                data = afs.read_img_entry(os.path.join(game, "img", img), n)
+        except (OSError, ValueError) as e:
+            self.info.setText(str(e))
+            return
+        setattr(self, kind, data)
+        self.show_head("Replaced by %s." % path if path else "")
+
+    def open_bin(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Face and/or hair", self.main.gdb_field.text(), "BIN (*.bin)")
+        for p in files:
+            with open(p, "rb") as f:
+                data = f.read()
+            got = faces13._peek(data[:4096])
+            setattr(self, "hair" if got and got[0] == "hair" else "face", data)
+        if files:
+            self.show_head()
+
+    def show_head(self, note=""):
+        parts = []
+        for data in (self.face, self.hair):
+            if data:
+                try:
+                    parts.append(faces13.load(data))
+                except faces13.FaceError as e:
+                    note = str(e)
+        self.head.parts = parts
+        self.head.draw()
+        self.info.setText(note)
+
+    def clear(self):
+        self.face = self.hair = None
+        self.show_head()
+
+    def save(self, data, name):
+        if not data:
+            return
+        f, _ = QFileDialog.getSaveFileName(self, "Save", os.path.join(os.path.expanduser("~"), name), "BIN (*.bin)")
+        if f:
+            with open(f, "wb") as out:
+                out.write(data)

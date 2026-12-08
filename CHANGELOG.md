@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.22
+
+- New Faces tab: 3D view of the faces and hair of kitserver (GDB\faces), of loose .bin files and of the game's own
+  .img files (a scan lists them; which player owns each game face is not known yet).
+
 ## 0.0.21
 
 - Removed the one-off *Fix stolen kits' numbers* button of 0.0.20: new stolen kits no longer need it.
