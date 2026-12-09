@@ -699,6 +699,53 @@ def kitphoto_test():
     check(kitphoto.detect_slot("Cobreloa_visita.png") == "pb", "kitphoto detects away slot")
 
 
+def commentary_test():
+    import math
+    import numpy as np
+    from pes13otpe import commentary13 as c13
+
+    # 1. Pure-Python CRI ADX encode <-> decode round-trip on a 24 kHz sine wave
+    sr = 24000
+    t = np.arange(sr // 4) / float(sr)
+    tone = (np.sin(2.0 * math.pi * 440.0 * t) * 18000.0).astype(np.int16)
+    adx = c13.encode_pcm_to_adx(tone, sr)
+    sr2, ch2, ns2, dur2 = c13.adx_info(adx)
+    check(sr2 == sr and ch2 == 1 and ns2 == tone.size and abs(dur2 - 0.25) < 0.01,
+          "CRI ADX encoder writes valid 24 kHz mono header")
+    wav = c13.decode_adx_to_wav(adx)
+    adx2 = c13.encode_wav_to_adx(wav, target_rate=sr)
+    _, _, pcm2 = c13.decode_adx_pcm(adx2)
+    corr = float(np.corrcoef(tone[:4000], pcm2[:4000])[0, 1])
+    check(corr > 0.99, "CRI ADX <-> WAV round-trip preserves waveform (corr=%.4f)" % corr)
+
+    # 2. EDIT.bin offset 112 Callname ID read/write
+    eb_c = build_edit()
+    pid = next(iter(eb_c.pidx))
+    c13.set_player_callname(eb_c, pid, 7511)
+    check(c13.get_player_callname(eb_c, pid) == 7511, "EDIT.bin player callname ID (offset 112) read/write")
+
+    # 3. Synthetic dt0f #3012 player callname & #3032 team callname parsers
+    item0_p = struct.pack("<III", 1, 7511, 0)
+    rec_p = struct.pack("<I6I", 7511, 4895, 0, 0, 7861, 0, 0) + b"MESSI".ljust(60, b"\x00")
+    item1_p = struct.pack("<I", 1) + rec_p
+    item2_p = struct.pack("<28I", *([0] * 27 + [0xFFFFFFFF]))
+    c_p = afs.Container.__new__(afs.Container)
+    c_p.items = [(None, item0_p), (None, item1_p), (None, item2_p)]
+    c_p.named = False
+    raw_p = afs.pack_entry(c_p.build(), True)
+    pcs = c13.parse_player_callnames(raw_p)
+    check(len(pcs) == 1 and pcs[0].callname_id == 7511 and pcs[0].name == "MESSI" and pcs[0].pass_adx == 4895 and pcs[0].shot_adx == 7861,
+          "dt0f player callname table parsed (Pass + Shot ADX)")
+
+    rec_t = struct.pack("<15I", 5, 1, 1363, 1, 271, *([0] * 10))
+    c_t = afs.Container.__new__(afs.Container)
+    c_t.items = [(None, struct.pack("<I", 1) + rec_t)]
+    c_t.named = False
+    tcs = c13.parse_team_callnames(afs.pack_entry(c_t.build(), True))
+    check(len(tcs) == 1 and tcs[0].team_id == 5 and tcs[0].clips == [1, 1363, 271],
+          "dt0f team callname table parsed (unique variants)")
+
+
 if __name__ == "__main__":
     crypt_tests()
     eb = build_edit()
@@ -720,4 +767,5 @@ if __name__ == "__main__":
     pesleague_test()
     faces_and_facemaker_test()
     daily_updater_test()
+    commentary_test()
     print("ALL OK")

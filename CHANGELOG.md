@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.47
+
+- **New Commentary & Callnames tab (`commentary13.py`, `commentary_tab.py`)**:
+  - Decodes all 3 PES 2013 commentary catalog tables from `dt0f.img` (`#3003..#3012` player callnames, `#3013..#3022` full 117-root commentator event & player/team special commentary tree, and `#3023..#3032` team callnames) across all installed `dt00_<lang>.img` audio archives.
+  - Browse and search **92 match commentary event categories**, **14 player-specific commentator groups** (including dedicated goalkeeper lines), **11 team-specific commentator groups**, **2,636+ player callnames**, **321 team callnames**, and **all raw audio clips / free slots** (`unnamed_00001.adx..`).
+  - Built-in pure-Python **CRI ADX ↔ WAV** decoder & encoder (no `ffmpeg` required): double-click or click **`Play`** for instant async audio preview, **`Export WAV...`** / **`Export ADX...`**, or **`Replace (WAV/ADX -> afs2fs)...`** to install custom commentary clips non-destructively into Kitserver `afs2fs`.
+  - Built-in **`EDIT.bin` Player Callname assigner** (offset `112` `u32`, saved only when clicking Save).
+
 ## 0.0.46
 
 - **Kits tab: local Photo-to-PES-2013 kit generator (`kitphoto.py`)**:
