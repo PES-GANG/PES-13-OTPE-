@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.50
+
+- **Fixed: the Play button of the Commentary tab did not play anything.** `winsound` does not allow async playback
+  from memory (it raises "Cannot play asynchronously from memory"), so the clip is now written to a temporary WAV
+  that is deleted when the next clip starts or Stop is pressed.
+
 ## 0.0.49
 
 - **Fixed: stolen kits of the Primera B (and any pack made with FL Mod Studio) came out as colour noise.** Those

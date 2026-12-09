@@ -302,13 +302,37 @@ def load_or_encode_adx(path):
     return encode_wav_to_adx(raw)
 
 
+_play_file = None
+
+
+def _drop_play_file():
+    global _play_file
+    if _play_file:
+        try:
+            os.remove(_play_file)
+        except OSError:
+            pass
+        _play_file = None
+
+
 def play_adx(adx_bytes):
-    """Play a CRI ADX buffer asynchronously on Windows (via winsound)."""
+    """Play a CRI ADX buffer asynchronously on Windows (via winsound).
+
+    winsound refuses SND_ASYNC together with SND_MEMORY ("Cannot play asynchronously from memory"), so the WAV
+    goes to a temporary file that is deleted when the next clip starts or the sound is stopped.
+    """
+    global _play_file
     wav_bytes = decode_adx_to_wav(adx_bytes)
     if winsound is None:
         raise RuntimeError("Audio playback is only supported on Windows.")
     winsound.PlaySound(None, 0)
-    winsound.PlaySound(wav_bytes, winsound.SND_MEMORY | winsound.SND_ASYNC)
+    _drop_play_file()
+    import tempfile
+    fd, path = tempfile.mkstemp(prefix="otpe-clip-", suffix=".wav")
+    with os.fdopen(fd, "wb") as f:
+        f.write(wav_bytes)
+    _play_file = path
+    winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
 
 
 def stop_audio():
@@ -317,6 +341,7 @@ def stop_audio():
             winsound.PlaySound(None, 0)
         except Exception:
             pass
+    _drop_play_file()
 
 
 # ------------------------------------------------------------------ EDIT.bin Callname ID (offset 112 u32)
