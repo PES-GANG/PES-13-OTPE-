@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.49
+
+- **Fixed: stolen kits of the Primera B (and any pack made with FL Mod Studio) came out as colour noise.** Those
+  FTEX textures use pixel format 11, which is BC7 (1 byte per pixel, like DXT5, so the old size guess read it as
+  DXT5). `ftex.py` now decodes BC7 through Pillow. Needs Pillow 10.2 or newer. Steal those teams' kits again.
+
 ## 0.0.48
 
 - **Fixed: stolen squads could be lost while kits and emblems stayed.** Master League+ copies the EDIT.bin when it

@@ -45,10 +45,24 @@ def _dds(w, h, fourcc, data):
     return head + b"\0" * 44 + pf + struct.pack("<IIIII", 0x1000, 0, 0, 0, 0) + data
 
 
+BC7 = 11        # pixel format of the textures made by FL Mod Studio / newer packs (1 byte per pixel, like DXT5)
+
+
+def _dds_dx10(w, h, dxgi, data):
+    pf = struct.pack("<II4sIIIII", 32, 4, b"DX10", 0, 0, 0, 0, 0)
+    head = struct.pack("<4sIIIIIII", b"DDS ", 124, 0x1007 | 0x80000, h, w, len(data), 0, 1)
+    return head + b"\0" * 44 + pf + struct.pack("<IIIII", 0x1000, 0, 0, 0, 0) + struct.pack("<IIIII", dxgi, 3, 0, 1, 0) + data
+
+
 def to_image(b):
     """The texture as an RGBA PIL image."""
     fmt, w, h, data = mip0(b)
     n = w * h
+    if fmt == BC7 and len(data) == n:
+        try:
+            return Image.open(io.BytesIO(_dds_dx10(w, h, 98, data))).convert("RGBA")
+        except Exception as e:
+            raise ValueError("BC7 texture: this Pillow cannot decode it (%s); update Pillow" % e)
     if len(data) >= n * 4:
         return Image.frombytes("RGBA", (w, h), data[:n * 4], "raw", "BGRA")
     fourcc = b"DXT1" if len(data) * 2 <= n else b"DXT5"

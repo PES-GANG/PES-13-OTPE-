@@ -1,4 +1,4 @@
 PySide6>=6.6,<7
-Pillow>=9.0,<13
+Pillow>=10.2,<14
 numpy>=1.24,<3
 zopfli>=0.2
