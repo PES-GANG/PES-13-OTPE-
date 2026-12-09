@@ -277,6 +277,26 @@ class Main(QMainWindow):
         self.status.setText("EDIT.bin: %d players, %d teams with a squad."
                             % (len(self.eb.pidx), len(self.eb.squad_teams())))
 
+    def manager_open(self):
+        """Warns and returns True while Master League+ would undo anything written to the EDIT.bin."""
+        if self.eb is None or not self.eb.held_by_manager():
+            return False
+        QMessageBox.warning(self, APP, "Master League+ has a temporary session on this EDIT.bin. When it (or PES) "
+                            "closes, it puts its old copy back and your changes are lost.\n\nClose PES and Master "
+                            "League+, then open the EDIT.bin again here.")
+        return True
+
+    def stale(self):
+        """Before stealing: an EDIT.bin changed by another program is read again. True: stop (it could not be)."""
+        if not self.eb.changed_on_disk():
+            return False
+        if self.dirty:
+            return False                          # unsaved work here: Save asks what to do
+        self.load_edit(self.eb.path)
+        QMessageBox.information(self, APP, "Another program had changed the EDIT.bin: it was read again. "
+                                "Choose the teams once more.")
+        return True
+
     def load_libs(self):
         """The Copa Libertadores teams live in the game's .img files, not in the EDIT.bin."""
         self.libs = []
@@ -290,7 +310,12 @@ class Main(QMainWindow):
 
     def save_edit(self):
         """Writes the Libertadores changes and the EDIT.bin. Returns True when everything was saved."""
-        if self.eb is None:
+        if self.eb is None or self.manager_open():
+            return False
+        if self.eb.changed_on_disk() and QMessageBox.question(
+                self, APP, "Another program changed the EDIT.bin after it was opened here. Saving now erases its "
+                "changes.\n\nSave anyway? (No: press Open... to read the new file; what was done here must be "
+                "done again.)", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return False
         written = []
         try:
@@ -532,6 +557,8 @@ class Main(QMainWindow):
         if self.plan is None:
             QMessageBox.information(self, APP, "Choose a Football Life team and a PES 2013 team first.")
             return
+        if self.manager_open() or self.stale():
+            return
         place = self.gdb_field.text() or None
         use_ks = None
         target, lib = self.target, self.target is not self.eb
@@ -636,6 +663,8 @@ class Main(QMainWindow):
         if self.eb is None or self.db is None:
             QMessageBox.information(self, APP, "Open your EDIT.bin and load Football Life first.")
             return
+        if self.manager_open() or self.stale():
+            return
         dlg = LeagueDialog(self, self.league_targets(), self.league.currentText(), pesleague.leagues(self.eb))
         if not dlg.exec():
             return
@@ -664,7 +693,11 @@ class Main(QMainWindow):
             pairs.append((src, src.teams[tid], flt))
         report, done = self.run_league(pairs, use_ks, place, opt)
         if done:
-            extra = self.league_look(lg, dlg.new_name(), logo, use_ks, place)
+            self.dirty = True
+            try:
+                extra = self.league_look(lg, dlg.new_name(), logo, use_ks, place)
+            except Exception as e:                   # the league's look must never stop the squads being saved
+                extra = ["League name/logo failed: %s" % e]
             report = "\n".join(extra + ["", report]) if extra else report
         self.fill_pes()
         self.report.setPlainText(report)

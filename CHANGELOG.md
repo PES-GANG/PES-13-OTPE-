@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.48
+
+- **Fixed: stolen squads could be lost while kits and emblems stayed.** Master League+ copies the EDIT.bin when it
+  starts a match and puts that copy back when it closes. The OTPE now refuses to steal or save while that session is
+  open, reads the EDIT.bin again if another program changed it, and asks before overwriting such a change.
+- A failure in the league's name or logo no longer stops the squads from being saved.
+
 ## 0.0.47
 
 - **New Commentary & Callnames tab (`commentary13.py`, `commentary_tab.py`)**:

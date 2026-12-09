@@ -174,7 +174,24 @@ class EditBin:
             raise ValueError("EDIT.bin too short (%d bytes, expected %d)" % (len(self.data), SIZE))
         self.revision = 0
         self.saved_once = False
+        self.stamp = self._stamp()
         self.index()
+
+    def _stamp(self):
+        """(time, size) of the file on disk, or None."""
+        try:
+            st = os.stat(self.path)
+        except (OSError, TypeError):
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    def changed_on_disk(self):
+        """True when another program wrote the EDIT.bin since it was read or saved here."""
+        return self.stamp is not None and self._stamp() != self.stamp
+
+    def held_by_manager(self):
+        """True while Master League+ has a temporary session: it puts its copy back over the EDIT.bin on closing."""
+        return bool(self.path) and os.path.isfile(self.path + ".mlplus-session-bak")
 
     @staticmethod
     def _encrypted(data):
@@ -359,3 +376,4 @@ class EditBin:
             f.write(encrypt(self.data))
         self.saved_once = True
         self.path = path
+        self.stamp = self._stamp()
